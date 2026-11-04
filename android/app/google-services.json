@@ -14,6 +14,14 @@
       },
       "oauth_client": [
         {
+          "client_id": "807376845619-kgemvkk287plkriqrjg3rhq2meq2g2a1.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.example.Fonira",
+            "certificate_hash": "47298245f0a553fdda0a69149c7e84d1b4070020"
+          }
+        },
+        {
           "client_id": "807376845619-vvj0bssndd4imevghkvn43vpksf06umm.apps.googleusercontent.com",
           "client_type": 3
         }
