@@ -9,6 +9,7 @@ import '../services/storage.dart';
 import '../services/extrato_importer.dart';
 import '../services/relatorio_exporter.dart';
 import '../main.dart';
+import 'package:google_sign_in/google_sign_in.dart';
 
 const kBlue = Color(0xFF1d4ed8);
 const kBorder = Color(0xFF334155);
@@ -271,7 +272,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       sideTitles: SideTitles(
                         showTitles: true,
                         getTitlesWidget: (val, meta) {
-                          if (val.toInt() % 5 != 0) return const SizedBox(); // Mostra de 5 em 5 dias
+                          if (val.toInt() % 5 != 0) return const SizedBox(); 
                           return Text('${val.toInt()}', style: const TextStyle(fontSize: 10, color: Colors.grey));
                         },
                       ),
@@ -351,7 +352,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       const SizedBox(width: 4),
                       IconButton(
                         icon: const Icon(Icons.edit, size: 18),
-                        onPressed: () => _showTxForm(editing: tx), // Abre o formulário em modo de edição
+                        onPressed: () => _showTxForm(editing: tx), 
                       ),
                       IconButton(
                         icon: const Icon(Icons.delete, size: 18, color: Colors.red),
@@ -655,7 +656,7 @@ class _HomeScreenState extends State<HomeScreen> {
             Text(editing == null ? 'Novo Lançamento' : 'Editar Lançamento', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
             const SizedBox(height: 12),
             
-            // aqui é o seletor de tipo, se é Receita ou Despesa
+            // aqui é a parte do tipo, se é Receita ou Despesa
             SegmentedButton<String>(
               segments: const [
                 ButtonSegment(value: 'despesa', label: Text('Saída'), icon: Icon(Icons.arrow_downward, color: Colors.red)),
@@ -694,11 +695,11 @@ class _HomeScreenState extends State<HomeScreen> {
 
                 if (editing == null) {
 
-                  // essa parte cria um lançamento
+                  // essa parte cria um lançamento, ou ao menos é a ideia 
                   final tx = Transaction(id: DateTime.now().millisecondsSinceEpoch.toString(), description: descCtrl.text, value: val, type: type, category: categoriaFinal, date: DateTime.now());
                   setState(() => _transactions = [tx, ..._transactions]);
                 } else {
-                  // já essa atualiza um lançamento existente
+                  
                   setState(() {
                     editing.description = descCtrl.text;
                     editing.value = val;
@@ -746,7 +747,7 @@ class _HomeScreenState extends State<HomeScreen> {
             onPressed: () {
               final v = double.tryParse(valCtrl.text.replaceAll(',', '.')) ?? 0;
               final d = int.tryParse(dayCtrl.text) ?? 1;
-              final m = int.tryParse(monthCtrl.text); // Se vazio, fica nulo
+              final m = int.tryParse(monthCtrl.text); 
 
               if (nameCtrl.text.isEmpty || v <= 0) return;
               if (editing == null) {
@@ -903,7 +904,19 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _loginGoogle() async {
     try {
-      await FirebaseAuth.instance.signInWithPopup(GoogleAuthProvider());
+      final googleSignIn = GoogleSignIn(
+        serverClientId: '807376845619-web.apps.googleusercontent.com',
+      );
+      
+      final googleUser = await googleSignIn.signIn();
+      if (googleUser == null) return; 
+      final googleAuth = await googleUser.authentication;
+      final credential = GoogleAuthProvider.credential(
+        accessToken: googleAuth.accessToken,
+        idToken: googleAuth.idToken,
+      );
+
+      await FirebaseAuth.instance.signInWithCredential(credential);
       _showSnack('Login com Google realizado com sucesso!');
     } catch (e) {
       _showSnack('Erro ao entrar com Google: $e');
@@ -922,7 +935,7 @@ class _HomeScreenState extends State<HomeScreen> {
       backgroundColor: Colors.transparent,
       builder: (ctx) => StatefulBuilder(
         builder: (context, setStateModal) => Container(
-          height: MediaQuery.of(ctx).size.height * 0.9, // Ocupa 90% da tela
+          height: MediaQuery.of(ctx).size.height * 0.9,
           decoration: BoxDecoration(
             color: Theme.of(context).scaffoldBackgroundColor,
             borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
@@ -971,15 +984,15 @@ class _HomeScreenState extends State<HomeScreen> {
                                   IconButton(
                                     icon: const Icon(Icons.edit, size: 18),
                                     onPressed: () {
-                                      Navigator.pop(ctx); // Fecha o painel de histórico
-                                      _showTxForm(editing: tx); // Abre o formulário de edição
+                                      Navigator.pop(ctx); 
+                                      _showTxForm(editing: tx); 
                                     },
                                   ),
                                   IconButton(
                                     icon: const Icon(Icons.delete, size: 18, color: Colors.red),
                                     onPressed: () {
                                       setState(() => _transactions.removeWhere((t) => t.id == tx.id));
-                                      setStateModal(() {}); // Atualiza o histórico na hora
+                                      setStateModal(() {}); // Atualiza o histórico (eu acho)
                                       Storage.saveTransactions(_transactions);
                                     },
                                   ),

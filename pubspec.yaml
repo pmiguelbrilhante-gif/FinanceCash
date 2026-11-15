@@ -20,7 +20,7 @@ dependencies:
   flutter_local_notifications: ^17.2.2
   firebase_core: ^4.13.0
   firebase_auth: ^6.5.7
-  google_sign_in: ^7.2.0
+  google_sign_in: 6.2.2
   firebase_messaging: ^16.5.0
   cloud_firestore: ^6.8.0
 dev_dependencies:
@@ -32,7 +32,9 @@ dev_dependencies:
 flutter_launcher_icons:
   android: true
   ios: true
-  image_path: "assets/icon.png"
+  image_path: "assets/icon_padded.png"
+  adaptive_icon_background: "#000000"
+  adaptive_icon_foreground: "assets/icon_padded.png"
 
 flutter:
   uses-material-design: true
