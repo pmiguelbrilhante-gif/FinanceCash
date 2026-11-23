@@ -3,16 +3,21 @@ import 'package:flutter/gestures.dart';
 import 'package:intl/intl.dart';
 import 'package:fl_chart/fl_chart.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:firebase_messaging/firebase_messaging.dart';
 import '../models/models.dart';
 import '../services/storage.dart';
 import '../services/extrato_importer.dart';
 import '../services/relatorio_exporter.dart';
+import '../services/notificacao_service.dart';
+import '../services/auto_tracker_service.dart';
 import '../main.dart';
 import 'package:google_sign_in/google_sign_in.dart';
+import 'dart:async';
+import 'package:notification_listener_service/notification_listener_service.dart';
+import '../services/parser.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 const kBlue = Color(0xFF1d4ed8);
-const kBorder = Color(0xFF334155);
+const kBorder = Color(0xFF27272A);
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -20,22 +25,37 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   List<Transaction> _transactions = [];
   List<FixedExpense> _fixed = [];
   List<IncomeSource> _incomesList = [];
   List<Investment> _investments = [];
-  
+
   int _tab = 0;
   final _pageCtrl = PageController();
   final _fmt = NumberFormat.simpleCurrency(locale: 'pt_BR');
 
-  final List<String> _shortcuts = ['Pix', 'Transferência', 'Pagamento', 'Mercado', 'Combustível', 'Farmácia', 'Lazer', 'Ifood', 'Cinema',];
+  bool _leitorAtivo = false;
+
+  final List<String> _shortcuts = [
+    'Pix',
+    'Transferência',
+    'Pagamento',
+    'Mercado',
+    'Combustível',
+    'Farmácia',
+    'Lazer',
+    'Ifood',
+    'Cinema',
+  ];
 
   @override
   void initState() {
     super.initState();
-    
+    WidgetsBinding.instance.addObserver(this);
+    AutoTrackerService.addListener(_onAutoTx);
+    _verificarStatusLeitor();
+
     FirebaseAuth.instance.authStateChanges().listen((user) {
       if (user != null) {
         _loadAll(user.uid);
@@ -45,10 +65,24 @@ class _HomeScreenState extends State<HomeScreen> {
     });
   }
 
+  void _onAutoTx() {
+    if (mounted) _loadAll();
+  }
+
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    AutoTrackerService.removeListener(_onAutoTx);
     _pageCtrl.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _verificarStatusLeitor();
+      AutoTrackerService.iniciar();
+    }
   }
 
   Future<void> _loadAll([String? activeUid]) async {
@@ -57,7 +91,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final f = await Storage.loadFixed(uid);
     final inc = await Storage.loadIncomes(uid);
     final inv = await Storage.loadInvestments(uid);
-    
+
     if (mounted) {
       setState(() {
         _transactions = t;
@@ -66,45 +100,77 @@ class _HomeScreenState extends State<HomeScreen> {
         _investments = inv;
       });
       _verificarVencimentosProximos();
-      _configurarNotificacoesWeb();
-    }
-  }
-
-  
-  Future<void> _configurarNotificacoesWeb() async {
-    try {
-      FirebaseMessaging messaging = FirebaseMessaging.instance;
-
-      NotificationSettings settings = await messaging.requestPermission(
-        alert: true, badge: true, sound: true,
-      );
-
-      if (settings.authorizationStatus == AuthorizationStatus.authorized) {
-        String? token = await messaging.getToken(
-          vapidKey: "BJBGbCf40xy-_7TX0oNOEVBHXurxpPavmkTP4bJI85OspSpU30TmvHP4nSgscgcYAxJNZSTNPW1lN2uDtzhTLbQ",
-        );
-        debugPrint("Token do dispositivo Web: $token");
-      }
-      
-      FirebaseMessaging.onMessage.listen((RemoteMessage message) {
-        if (message.notification != null) {
-          _showSnack('🔔 ${message.notification!.title}: ${message.notification!.body}');
-        }
-      });
-    } catch (e) {
-      debugPrint("Notificações desativadas ou com erro: $e");
     }
   }
 
   void _verificarVencimentosProximos() {
     final hoje = DateTime.now().day;
-    for (var f in _fixed) {
+    for (int i = 0; i < _fixed.length; i++) {
+      final f = _fixed[i];
       int diasRestantes = f.dueDay - hoje;
       if (diasRestantes >= 0 && diasRestantes <= 3) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          _showSnack('⚠️ Atenção: A conta "${f.name}" vence em breve (Dia ${f.dueDay})!');
-        });
+        final textoDia = diasRestantes == 0
+            ? 'vence hoje!'
+            : 'vence em $diasRestantes dia(s) (Dia ${f.dueDay}).';
+
+        NotificacaoService.mostrarAlerta(
+          id: 100 + i,
+          titulo: 'Conta próxima do vencimento',
+          corpo: '${f.name} (${_fmt.format(f.value)}) $textoDia',
+        );
       }
+    }
+  }
+
+  Future<void> _verificarStatusLeitor() async {
+    try {
+      final granted = await NotificationListenerService.isPermissionGranted();
+      if (mounted) setState(() => _leitorAtivo = granted);
+      if (granted) {
+        await AutoTrackerService.iniciar();
+      }
+    } catch (e) {
+      debugPrint('Erro ao verificar leitor: $e');
+    }
+  }
+
+  Future<void> _solicitarPermissaoLeitor() async {
+    // Aviso que aparece lá na Play Store fuleira
+    final concordou = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Row(
+          children: [
+            Icon(Icons.notifications_active, color: kBlue),
+            SizedBox(width: 8),
+            Expanded(child: Text('Leitura Automática de Transações')),
+          ],
+        ),
+        content: const Text(
+          'O FinanceCash solicita acesso às notificações do dispositivo para identificar automaticamente avisos de compras, PIX e transferências enviados pelos seus aplicativos bancários.\n\n'
+          '• Os textos das notificações são processados para extrair apenas o valor, descrição e categoria do lançamento.\n'
+          '• Nenhuma notificação pessoal ou mensagem de conversa é armazenada ou compartilhada com terceiros.\n\n'
+          'Deseja abrir as configurações do Android para ativar essa permissão?',
+          style: TextStyle(fontSize: 13, height: 1.4),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Agora não'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: ElevatedButton.styleFrom(
+                backgroundColor: kBlue, foregroundColor: Colors.white),
+            child: const Text('Concordar e Ativar'),
+          ),
+        ],
+      ),
+    );
+
+    if (concordou == true) {
+      await NotificationListenerService.requestPermission();
+      await _verificarStatusLeitor();
     }
   }
 
@@ -116,14 +182,21 @@ class _HomeScreenState extends State<HomeScreen> {
       return mesValido && diaValido;
     }).fold(0, (s, i) => s + i.value);
   }
-  double get _incomesTx => _transactions.where((t) => t.type == 'receita').fold(0, (s, t) => s + t.value);
-  double get _expensesTx => _transactions.where((t) => t.type == 'despesa').fold(0, (s, t) => s + t.value);
+
+  double get _incomesTx => _transactions
+      .where((t) => t.type == 'receita')
+      .fold(0, (s, t) => s + t.value);
+  double get _expensesTx => _transactions
+      .where((t) => t.type == 'despesa')
+      .fold(0, (s, t) => s + t.value);
   double get _fixedTotal => _fixed.fold(0, (s, f) => s + f.value);
-  double get _balance => _totalProventos + _incomesTx - _expensesTx - _fixedTotal;
+  double get _balance =>
+      _totalProventos + _incomesTx - _expensesTx - _fixedTotal;
 
   void _goToTab(int i) {
     setState(() => _tab = i);
-    _pageCtrl.animateToPage(i, duration: const Duration(milliseconds: 300), curve: Curves.easeInOut);
+    _pageCtrl.animateToPage(i,
+        duration: const Duration(milliseconds: 300), curve: Curves.easeInOut);
   }
 
   void _showSnack(String msg) =>
@@ -132,12 +205,13 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final bgCard = isDark ? const Color(0xFF1e293b) : Colors.white;
+    final bgCard = isDark ? const Color(0xFF121212) : Colors.white;
 
     return Scaffold(
       appBar: AppBar(
         elevation: 0,
-        title: const Text('FinanceCash', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 22)),
+        title: const Text('FinanceCash',
+            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 22)),
       ),
       body: PageView(
         controller: _pageCtrl,
@@ -153,9 +227,18 @@ class _HomeScreenState extends State<HomeScreen> {
         selectedIndex: _tab,
         onDestinationSelected: _goToTab,
         destinations: const [
-          NavigationDestination(icon: Icon(Icons.dashboard_outlined), selectedIcon: Icon(Icons.dashboard), label: 'Dashboard'),
-          NavigationDestination(icon: Icon(Icons.account_balance_wallet_outlined), selectedIcon: Icon(Icons.account_balance_wallet), label: 'Financeiro'),
-          NavigationDestination(icon: Icon(Icons.settings_outlined), selectedIcon: Icon(Icons.settings), label: 'Configurações'),
+          NavigationDestination(
+              icon: Icon(Icons.dashboard_outlined),
+              selectedIcon: Icon(Icons.dashboard),
+              label: 'Home'),
+          NavigationDestination(
+              icon: Icon(Icons.account_balance_wallet_outlined),
+              selectedIcon: Icon(Icons.account_balance_wallet),
+              label: 'Financeiro'),
+          NavigationDestination(
+              icon: Icon(Icons.settings_outlined),
+              selectedIcon: Icon(Icons.settings),
+              label: 'Configurações'),
         ],
       ),
       floatingActionButton: _tab == 0
@@ -168,38 +251,57 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  
-  // ABA 1: DASHBOARD
- 
+  // ABA 1: HOME
+
   Widget _buildDashboard(Color bgCard, bool isDark) {
     final now = DateTime.now();
     final inicioMes = DateTime(now.year, now.month, 1);
-    final txMes = _transactions.where((t) => t.date.isAfter(inicioMes.subtract(const Duration(seconds: 1)))).toList();
-    
+    final txMes = _transactions
+        .where((t) =>
+            t.date.isAfter(inicioMes.subtract(const Duration(seconds: 1))))
+        .toList();
+
     return RefreshIndicator(
       onRefresh: () => _loadAll(),
       child: ListView(padding: const EdgeInsets.all(16), children: [
         Container(
+          width: double.infinity,
           padding: const EdgeInsets.all(20),
           decoration: BoxDecoration(
-            gradient: const LinearGradient(
-              colors: [Color(0xFF1e3a8a), Color(0xFF1e293b)],
-              begin: Alignment.topLeft, end: Alignment.bottomRight,
+            gradient: Theme.of(context).brightness == Brightness.dark
+                ? const LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [Color(0xFF1C1C1E), Color(0xFF09090B)],
+                  )
+                : const LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [Color(0xFFFFFFFF), Color(0xFFF1F5F9)],
+                  ),
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(
+              color: Theme.of(context).brightness == Brightness.dark
+                  ? const Color(0xFF27272A)
+                  : const Color(0xFFE2E8F0),
             ),
-            borderRadius: BorderRadius.circular(16),
           ),
           child: Column(children: [
-            const Text('Saldo Real Atual', style: TextStyle(color: Colors.grey, fontSize: 13)),
+            const Text('Saldo Real Atual',
+                style: TextStyle(color: Colors.grey, fontSize: 13)),
             const SizedBox(height: 4),
             Text(_fmt.format(_balance),
-                style: TextStyle(fontSize: 34, fontWeight: FontWeight.bold,
+                style: TextStyle(
+                    fontSize: 34,
+                    fontWeight: FontWeight.bold,
                     color: _balance >= 0 ? Colors.green : Colors.red)),
             const SizedBox(height: 16),
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                _resumoItem('📈 Entradas', _totalProventos + _incomesTx, Colors.green),
-                _resumoItem('📉 Saídas', _expensesTx + _fixedTotal, Colors.red),
+                _resumoItem(
+                    'Entradas', _totalProventos + _incomesTx, Colors.green),
+                _resumoItem('Saídas', _expensesTx + _fixedTotal, Colors.red),
               ],
             ),
           ]),
@@ -208,15 +310,22 @@ class _HomeScreenState extends State<HomeScreen> {
 
         Container(
           padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(color: bgCard, borderRadius: BorderRadius.circular(16), border: Border.all(color: kBlue.withValues(alpha: 0.4))),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          decoration: BoxDecoration(
+              color: bgCard,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: kBlue.withValues(alpha: 0.4))),
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             const Row(children: [
               Icon(Icons.upload_file, color: kBlue, size: 20),
               SizedBox(width: 8),
-              Text('Importar Extrato Bancário', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+              Text('Importar Extrato Bancário',
+                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
             ]),
             const SizedBox(height: 4),
-            const Text('Importe o extrato em CSV para registrar lançamentos automaticamente.', style: TextStyle(color: Colors.grey, fontSize: 12)),
+            const Text(
+                'Importe o extrato em CSV para registrar lançamentos automaticamente.',
+                style: TextStyle(color: Colors.grey, fontSize: 12)),
             const SizedBox(height: 12),
             SizedBox(
               width: double.infinity,
@@ -224,46 +333,58 @@ class _HomeScreenState extends State<HomeScreen> {
                 onPressed: _importarExtrato,
                 icon: const Icon(Icons.folder_open_outlined, size: 18),
                 label: const Text('Selecionar arquivo (CSV)'),
-                style: ElevatedButton.styleFrom(backgroundColor: kBlue, foregroundColor: Colors.white,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10))),
+                style: ElevatedButton.styleFrom(
+                    backgroundColor: kBlue,
+                    foregroundColor: Colors.white,
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10))),
               ),
             ),
           ]),
         ),
         const SizedBox(height: 16),
 
-        const Text('Atalhos de Lançamento', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+        const Text('Atalhos de Lançamento',
+            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
         const SizedBox(height: 8),
         Wrap(
           spacing: 8,
-          children: _shortcuts.map((s) => ActionChip(
-            label: Text(s),
-            backgroundColor: bgCard,
-            onPressed: () => _showTxForm(initialDesc: s),
-          )).toList(),
+          children: _shortcuts
+              .map((s) => ActionChip(
+                    label: Text(s),
+                    backgroundColor: bgCard,
+                    onPressed: () => _showTxForm(initialDesc: s),
+                  ))
+              .toList(),
         ),
         const SizedBox(height: 20),
 
-        const Text('Finance Analysis (Evolução Mensal)', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+        const Text('Finance Analysis (Evolução Mensal)',
+            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
         const SizedBox(height: 8),
         if (txMes.isNotEmpty) ...[
           Builder(builder: (context) {
-            
             final int diasNoMes = DateTime(now.year, now.month + 1, 0).day;
             List<FlSpot> despesasSpots = [];
             List<FlSpot> receitasSpots = [];
-            
+
             for (int i = 1; i <= diasNoMes; i++) {
-              double d = txMes.where((t) => t.date.day == i && t.type == 'despesa').fold(0.0, (s, t) => s + t.value);
-              double r = txMes.where((t) => t.date.day == i && t.type == 'receita').fold(0.0, (s, t) => s + t.value);
+              double d = txMes
+                  .where((t) => t.date.day == i && t.type == 'despesa')
+                  .fold(0.0, (s, t) => s + t.value);
+              double r = txMes
+                  .where((t) => t.date.day == i && t.type == 'receita')
+                  .fold(0.0, (s, t) => s + t.value);
               despesasSpots.add(FlSpot(i.toDouble(), d));
               receitasSpots.add(FlSpot(i.toDouble(), r));
             }
 
             return Container(
               height: 250,
-              padding: const EdgeInsets.only(top: 24, bottom: 12, left: 12, right: 24),
-              decoration: BoxDecoration(color: bgCard, borderRadius: BorderRadius.circular(16)),
+              padding: const EdgeInsets.only(
+                  top: 24, bottom: 12, left: 12, right: 24),
+              decoration: BoxDecoration(
+                  color: bgCard, borderRadius: BorderRadius.circular(16)),
               child: LineChart(
                 LineChartData(
                   gridData: const FlGridData(show: false),
@@ -272,28 +393,40 @@ class _HomeScreenState extends State<HomeScreen> {
                       sideTitles: SideTitles(
                         showTitles: true,
                         getTitlesWidget: (val, meta) {
-                          if (val.toInt() % 5 != 0) return const SizedBox(); 
-                          return Text('${val.toInt()}', style: const TextStyle(fontSize: 10, color: Colors.grey));
+                          if (val.toInt() % 5 != 0) return const SizedBox();
+                          return Text('${val.toInt()}',
+                              style: const TextStyle(
+                                  fontSize: 10, color: Colors.grey));
                         },
                       ),
                     ),
-                    leftTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
-                    topTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
-                    rightTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
+                    leftTitles: const AxisTitles(
+                        sideTitles: SideTitles(showTitles: false)),
+                    topTitles: const AxisTitles(
+                        sideTitles: SideTitles(showTitles: false)),
+                    rightTitles: const AxisTitles(
+                        sideTitles: SideTitles(showTitles: false)),
                   ),
                   borderData: FlBorderData(show: false),
                   lineBarsData: [
                     LineChartBarData(
                       spots: receitasSpots,
-                      isCurved: true, color: Colors.green, barWidth: 3,
+                      isCurved: true,
+                      color: Colors.green,
+                      barWidth: 3,
                       dotData: const FlDotData(show: false),
-                      belowBarData: BarAreaData(show: true, color: Colors.green.withValues(alpha: 0.1)),
+                      belowBarData: BarAreaData(
+                          show: true,
+                          color: Colors.green.withValues(alpha: 0.1)),
                     ),
                     LineChartBarData(
                       spots: despesasSpots,
-                      isCurved: true, color: Colors.red, barWidth: 3,
+                      isCurved: true,
+                      color: Colors.red,
+                      barWidth: 3,
                       dotData: const FlDotData(show: false),
-                      belowBarData: BarAreaData(show: true, color: Colors.red.withValues(alpha: 0.1)),
+                      belowBarData: BarAreaData(
+                          show: true, color: Colors.red.withValues(alpha: 0.1)),
                     ),
                   ],
                 ),
@@ -303,61 +436,79 @@ class _HomeScreenState extends State<HomeScreen> {
         ] else
           Container(
             padding: const EdgeInsets.all(20),
-            decoration: BoxDecoration(color: bgCard, borderRadius: BorderRadius.circular(16)),
+            decoration: BoxDecoration(
+                color: bgCard, borderRadius: BorderRadius.circular(16)),
             alignment: Alignment.center,
-            child: const Text('Nenhuma movimentação este mês.', style: TextStyle(color: Colors.grey)),
+            child: const Text('Nenhuma movimentação este mês.',
+                style: TextStyle(color: Colors.grey)),
           ),
 
         const SizedBox(height: 24),
 
         // Aqui em tese é onde era pra aparecer a lista dos ultimos lançamentos
-        const Text('Últimos Lançamentos', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+        const Text('Últimos Lançamentos',
+            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
         const SizedBox(height: 8),
         if (_transactions.isEmpty)
           Container(
             padding: const EdgeInsets.all(20),
             alignment: Alignment.center,
-            child: const Text('Nenhum histórico encontrado.', style: TextStyle(color: Colors.grey)),
+            child: const Text('Nenhum histórico encontrado.',
+                style: TextStyle(color: Colors.grey)),
           )
         else
           ListView.builder(
-            shrinkWrap: true, 
+            shrinkWrap: true,
             physics: const NeverScrollableScrollPhysics(),
             itemCount: _transactions.length > 10 ? 10 : _transactions.length,
             itemBuilder: (context, i) {
               final tx = _transactions[i];
               final isDespesa = tx.type == 'despesa';
-              
+
               return Card(
                 color: bgCard,
                 margin: const EdgeInsets.only(bottom: 8),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12)),
                 child: ListTile(
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                  contentPadding:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
                   leading: CircleAvatar(
-                    backgroundColor: isDespesa ? Colors.red.withValues(alpha: 0.1) : Colors.green.withValues(alpha: 0.1),
-                    child: Icon(isDespesa ? Icons.arrow_downward : Icons.arrow_upward, 
-                                color: isDespesa ? Colors.red : Colors.green, size: 20),
+                    backgroundColor: isDespesa
+                        ? Colors.red.withValues(alpha: 0.1)
+                        : Colors.green.withValues(alpha: 0.1),
+                    child: Icon(
+                        isDespesa ? Icons.arrow_downward : Icons.arrow_upward,
+                        color: isDespesa ? Colors.red : Colors.green,
+                        size: 20),
                   ),
-                  title: Text(tx.description, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-                  subtitle: Text('${DateFormat('dd/MM/yyyy').format(tx.date)}  •  ${tx.category}', 
-                                 style: const TextStyle(fontSize: 12, color: Colors.grey)),
+                  title: Text(tx.description,
+                      style: const TextStyle(
+                          fontWeight: FontWeight.bold, fontSize: 14)),
+                  subtitle: Text(
+                      '${DateFormat('dd/MM/yyyy').format(tx.date)}  •  ${tx.category}',
+                      style: const TextStyle(fontSize: 12, color: Colors.grey)),
                   trailing: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Text(
                         (isDespesa ? '- ' : '+ ') + _fmt.format(tx.value),
-                        style: TextStyle(color: isDespesa ? Colors.red : Colors.green, fontWeight: FontWeight.bold, fontSize: 14),
+                        style: TextStyle(
+                            color: isDespesa ? Colors.red : Colors.green,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 14),
                       ),
                       const SizedBox(width: 4),
                       IconButton(
                         icon: const Icon(Icons.edit, size: 18),
-                        onPressed: () => _showTxForm(editing: tx), 
+                        onPressed: () => _showTxForm(editing: tx),
                       ),
                       IconButton(
-                        icon: const Icon(Icons.delete, size: 18, color: Colors.red),
+                        icon: const Icon(Icons.delete,
+                            size: 18, color: Colors.red),
                         onPressed: () {
-                          setState(() => _transactions.removeWhere((t) => t.id == tx.id));
+                          setState(() =>
+                              _transactions.removeWhere((t) => t.id == tx.id));
                           Storage.saveTransactions(_transactions);
                         },
                       ),
@@ -372,7 +523,6 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-
   // ABA 2: FINANCEIRO
 
   Widget _buildFinanceiro(Color bgCard, bool isDark) {
@@ -380,100 +530,123 @@ class _HomeScreenState extends State<HomeScreen> {
       Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          const Text('Fontes de Renda (Proventos)', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-          IconButton(icon: const Icon(Icons.add_circle, color: kBlue), onPressed: () => _showProventoForm()),
+          const Text('Fontes de Renda',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+          IconButton(
+              icon: const Icon(Icons.add_circle, color: kBlue),
+              onPressed: () => _showProventoForm()),
         ],
       ),
       const SizedBox(height: 4),
       if (_incomesList.isEmpty)
-        const Text('Nenhuma fonte de renda cadastrada.', style: TextStyle(color: Colors.grey, fontSize: 12))
+        const Text('Nenhuma fonte de renda cadastrada.',
+            style: TextStyle(color: Colors.grey, fontSize: 12))
       else
         ..._incomesList.map((inc) => Card(
-          color: bgCard,
-          child: ListTile(
-            title: Text(inc.name),
-            subtitle: Text(_fmt.format(inc.value)),
-            trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-              IconButton(icon: const Icon(Icons.edit, size: 18), onPressed: () => _showProventoForm(editing: inc)),
-              IconButton(
-                icon: const Icon(Icons.delete, size: 18, color: Colors.red),
-                onPressed: () {
-                  setState(() => _incomesList.removeWhere((i) => i.id == inc.id));
-                  Storage.saveIncomes(_incomesList);
-                },
+              color: bgCard,
+              child: ListTile(
+                title: Text(inc.name),
+                subtitle: Text(_fmt.format(inc.value)),
+                trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                  IconButton(
+                      icon: const Icon(Icons.edit, size: 18),
+                      onPressed: () => _showProventoForm(editing: inc)),
+                  IconButton(
+                    icon: const Icon(Icons.delete, size: 18, color: Colors.red),
+                    onPressed: () {
+                      setState(() =>
+                          _incomesList.removeWhere((i) => i.id == inc.id));
+                      Storage.saveIncomes(_incomesList);
+                    },
+                  ),
+                ]),
               ),
-            ]),
-          ),
-        )),
+            )),
       const SizedBox(height: 20),
 
       Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          const Text('Contas Fixas & Vencimentos', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-          IconButton(icon: const Icon(Icons.add_circle, color: Colors.orange), onPressed: () => _showFixoForm()),
+          const Text('Contas Fixas',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+          IconButton(
+              icon: const Icon(Icons.add_circle, color: Colors.orange),
+              onPressed: () => _showFixoForm()),
         ],
       ),
       const SizedBox(height: 4),
       if (_fixed.isEmpty)
-        const Text('Nenhuma conta fixa cadastrada.', style: TextStyle(color: Colors.grey, fontSize: 12))
+        const Text('Nenhuma conta fixa cadastrada.',
+            style: TextStyle(color: Colors.grey, fontSize: 12))
       else
         ..._fixed.map((fix) => Card(
-          color: bgCard,
-          child: ListTile(
-            leading: const Icon(Icons.receipt_long, color: Colors.orange),
-            title: Text(fix.name),
-            subtitle: Text('Vence dia ${fix.dueDay} • ${_fmt.format(fix.value)}'),
-            trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-              IconButton(icon: const Icon(Icons.edit, size: 18), onPressed: () => _showFixoForm(editing: fix)),
-              IconButton(
-                icon: const Icon(Icons.delete, size: 18, color: Colors.red),
-                onPressed: () {
-                  setState(() => _fixed.removeWhere((f) => f.id == fix.id));
-                  Storage.saveFixed(_fixed);
-                },
+              color: bgCard,
+              child: ListTile(
+                leading: const Icon(Icons.receipt_long, color: Colors.orange),
+                title: Text(fix.name),
+                subtitle:
+                    Text('Vence dia ${fix.dueDay} • ${_fmt.format(fix.value)}'),
+                trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                  IconButton(
+                      icon: const Icon(Icons.edit, size: 18),
+                      onPressed: () => _showFixoForm(editing: fix)),
+                  IconButton(
+                    icon: const Icon(Icons.delete, size: 18, color: Colors.red),
+                    onPressed: () {
+                      setState(() => _fixed.removeWhere((f) => f.id == fix.id));
+                      Storage.saveFixed(_fixed);
+                    },
+                  ),
+                ]),
               ),
-            ]),
-          ),
-        )),
+            )),
       const SizedBox(height: 20),
 
       Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          const Text('Investimentos & Aplicações', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-          IconButton(icon: const Icon(Icons.add_circle, color: Colors.green), onPressed: () => _showInvestimentoForm()),
+          const Text('Investimentos',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+          IconButton(
+              icon: const Icon(Icons.add_circle, color: Colors.green),
+              onPressed: () => _showInvestimentoForm()),
         ],
       ),
       const SizedBox(height: 4),
       if (_investments.isEmpty)
-        const Text('Nenhum investimento cadastrado.', style: TextStyle(color: Colors.grey, fontSize: 12))
+        const Text('Nenhum investimento cadastrado.',
+            style: TextStyle(color: Colors.grey, fontSize: 12))
       else ...[
         ..._investments.map((inv) => Card(
-          color: bgCard,
-          child: ListTile(
-            leading: const Icon(Icons.trending_up, color: Colors.green),
-            title: Text('${inv.name} (${inv.type})'),
-            subtitle: Text('Capital: ${_fmt.format(inv.amount)} • Rendimento: ${inv.yieldRate}% a.m.'),
-            trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-              IconButton(icon: const Icon(Icons.edit, size: 18), onPressed: () => _showInvestimentoForm(editing: inv)),
-              IconButton(
-                icon: const Icon(Icons.delete, size: 18, color: Colors.red),
-                onPressed: () {
-                  setState(() => _investments.removeWhere((i) => i.id == inv.id));
-                  Storage.saveInvestments(_investments);
-                },
+              color: bgCard,
+              child: ListTile(
+                leading: const Icon(Icons.trending_up, color: Colors.green),
+                title: Text('${inv.name} (${inv.type})'),
+                subtitle: Text(
+                    'Capital: ${_fmt.format(inv.amount)} • Rendimento: ${inv.yieldRate}% a.m.'),
+                trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                  IconButton(
+                      icon: const Icon(Icons.edit, size: 18),
+                      onPressed: () => _showInvestimentoForm(editing: inv)),
+                  IconButton(
+                    icon: const Icon(Icons.delete, size: 18, color: Colors.red),
+                    onPressed: () {
+                      setState(() =>
+                          _investments.removeWhere((i) => i.id == inv.id));
+                      Storage.saveInvestments(_investments);
+                    },
+                  ),
+                ]),
               ),
-            ]),
-          ),
-        )),
+            )),
         const SizedBox(height: 16),
-        
-        // essa parte gera um gráfico bacaninha 
+
+        // essa parte gera um gráfico bacaninha
         Container(
           height: 220,
           padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(color: bgCard, borderRadius: BorderRadius.circular(16)),
+          decoration: BoxDecoration(
+              color: bgCard, borderRadius: BorderRadius.circular(16)),
           child: Row(
             children: [
               Expanded(
@@ -483,7 +656,14 @@ class _HomeScreenState extends State<HomeScreen> {
                     centerSpaceRadius: 40,
                     sectionsSpace: 2,
                     sections: _investments.asMap().entries.map((e) {
-                      final cores = [Colors.teal, Colors.blue, Colors.orange, Colors.purple, Colors.red, Colors.green];
+                      final cores = [
+                        Colors.teal,
+                        Colors.blue,
+                        Colors.orange,
+                        Colors.purple,
+                        Colors.red,
+                        Colors.green
+                      ];
                       return PieChartSectionData(
                         value: e.value.amount,
                         color: cores[e.key % cores.length],
@@ -503,22 +683,42 @@ class _HomeScreenState extends State<HomeScreen> {
                   itemCount: _investments.length,
                   itemBuilder: (context, i) {
                     final inv = _investments[i];
-                    final cores = [Colors.teal, Colors.blue, Colors.orange, Colors.purple, Colors.red, Colors.green];
-                    final total = _investments.fold(0.0, (s, val) => s + val.amount);
+                    final cores = [
+                      Colors.teal,
+                      Colors.blue,
+                      Colors.orange,
+                      Colors.purple,
+                      Colors.red,
+                      Colors.green
+                    ];
+                    final total =
+                        _investments.fold(0.0, (s, val) => s + val.amount);
                     final pct = total > 0 ? (inv.amount / total) * 100 : 0.0;
-                    
+
                     return Padding(
                       padding: const EdgeInsets.only(bottom: 12.0),
                       child: Row(
                         children: [
-                          Container(width: 12, height: 12, decoration: BoxDecoration(shape: BoxShape.circle, color: cores[i % cores.length])),
+                          Container(
+                              width: 12,
+                              height: 12,
+                              decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  color: cores[i % cores.length])),
                           const SizedBox(width: 8),
                           Expanded(
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Text(inv.name, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold), overflow: TextOverflow.ellipsis),
-                                Text('${pct.toStringAsFixed(1)}% (${_fmt.format(inv.amount)})', style: const TextStyle(fontSize: 10, color: Colors.grey)),
+                                Text(inv.name,
+                                    style: const TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.bold),
+                                    overflow: TextOverflow.ellipsis),
+                                Text(
+                                    '${pct.toStringAsFixed(1)}% (${_fmt.format(inv.amount)})',
+                                    style: const TextStyle(
+                                        fontSize: 10, color: Colors.grey)),
                               ],
                             ),
                           ),
@@ -533,23 +733,27 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
       ],
       const SizedBox(height: 20),
-      
+
       // parte do PDF
       Container(
         padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(color: bgCard, borderRadius: BorderRadius.circular(16)),
+        decoration: BoxDecoration(
+            color: bgCard, borderRadius: BorderRadius.circular(16)),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Text('Relatório Gerencial em PDF', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+          const Text('Gerar relatório em PDF',
+              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
           const SizedBox(height: 4),
-          const Text('Exporte gráficos e o histórico completo do mês.', style: TextStyle(color: Colors.grey, fontSize: 12)),
+          const Text('Exporte gráficos e o histórico completo do mês.',
+              style: TextStyle(color: Colors.grey, fontSize: 12)),
           const SizedBox(height: 12),
           SizedBox(
             width: double.infinity,
             child: ElevatedButton.icon(
               onPressed: () => _exportarRelatorio(_transactions),
               icon: const Icon(Icons.picture_as_pdf, size: 18),
-              label: const Text('Baixar Relatório Completo'),
-              style: ElevatedButton.styleFrom(backgroundColor: Colors.red, foregroundColor: Colors.white),
+              label: const Text('Baixar Relatório'),
+              style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.black, foregroundColor: Colors.white),
             ),
           ),
         ]),
@@ -557,10 +761,9 @@ class _HomeScreenState extends State<HomeScreen> {
       const SizedBox(height: 80),
     ]);
   }
-  
 
   // ABA 3: CONFIGURAÇÕES
-  
+
   Widget _buildConfiguracoes(Color bgCard, bool isDark) {
     return StreamBuilder<User?>(
       stream: FirebaseAuth.instance.authStateChanges(),
@@ -568,7 +771,11 @@ class _HomeScreenState extends State<HomeScreen> {
         final user = snapshot.data;
 
         return ListView(padding: const EdgeInsets.all(16), children: [
-          const Text('Aparência', style: TextStyle(color: Colors.grey, fontSize: 12, fontWeight: FontWeight.bold)),
+          const Text('Aparência',
+              style: TextStyle(
+                  color: Colors.grey,
+                  fontSize: 12,
+                  fontWeight: FontWeight.bold)),
           const SizedBox(height: 8),
           SwitchListTile(
             title: const Text('Modo Claro'),
@@ -580,44 +787,165 @@ class _HomeScreenState extends State<HomeScreen> {
             },
           ),
           const SizedBox(height: 24),
-
-         
-          const Text('Dados do Aplicativo', style: TextStyle(color: Colors.grey, fontSize: 12, fontWeight: FontWeight.bold)),
+          const Text('Configurações',
+              style: TextStyle(
+                  color: Colors.grey,
+                  fontSize: 12,
+                  fontWeight: FontWeight.bold)),
           const SizedBox(height: 8),
           Card(
             color: bgCard,
             child: ListTile(
               leading: const Icon(Icons.history, color: kBlue),
               title: const Text('Histórico Completo'),
-              subtitle: const Text('Ver, editar ou apagar todos os lançamentos'),
+              subtitle:
+                  const Text('Ver, editar ou apagar todos os lançamentos'),
               trailing: const Icon(Icons.arrow_forward_ios, size: 16),
               onTap: () => _showHistoricoCompleto(bgCard),
             ),
           ),
+          const SizedBox(height: 8),
+          Card(
+            color: bgCard,
+            child: SwitchListTile(
+              secondary: Icon(
+                _leitorAtivo
+                    ? Icons.auto_awesome
+                    : Icons.notifications_off_outlined,
+                color: _leitorAtivo ? Colors.green : Colors.grey,
+              ),
+              title: const Text('Lançamento automático via notificações'),
+              subtitle: Text(
+                _leitorAtivo
+                    ? 'Ativo: lendo alertas bancários automaticamente'
+                    : 'Toque para permitir leitura de alertas bancários',
+              ),
+              value: _leitorAtivo,
+              activeThumbColor: kBlue,
+              onChanged: (val) async {
+                if (val) {
+                  await _solicitarPermissaoLeitor();
+                } else {
+                  await NotificationListenerService.requestPermission();
+                  await _verificarStatusLeitor();
+                }
+              },
+            ),
+          ),
           const SizedBox(height: 24),
-
-          const Text('Conta & Nuvem', style: TextStyle(color: Colors.grey, fontSize: 12, fontWeight: FontWeight.bold)),
+          const Text('Conta Google',
+              style: TextStyle(
+                  color: Colors.grey,
+                  fontSize: 12,
+                  fontWeight: FontWeight.bold)),
           const SizedBox(height: 8),
           if (user != null)
             Card(
               color: bgCard,
               child: ListTile(
-                leading: CircleAvatar(backgroundImage: user.photoURL != null ? NetworkImage(user.photoURL!) : null),
+                leading: CircleAvatar(
+                    backgroundImage: user.photoURL != null
+                        ? NetworkImage(user.photoURL!)
+                        : null),
                 title: Text(user.displayName ?? 'Usuário'),
                 subtitle: Text(user.email ?? ''),
                 trailing: IconButton(
                   icon: const Icon(Icons.logout, color: Colors.red),
-                  onPressed: () async => await FirebaseAuth.instance.signOut(),
+                  onPressed: _sairConta,
                 ),
               ),
             )
           else
-            ElevatedButton.icon(
-              onPressed: _loginGoogle,
-              icon: const Icon(Icons.g_mobiledata, size: 24),
-              label: const Text('Entrar com Google'),
-              style: ElevatedButton.styleFrom(backgroundColor: Colors.red, foregroundColor: Colors.white),
+            SizedBox(
+              width: double.infinity,
+              height: 52,
+              child: OutlinedButton(
+                onPressed: _loginGoogle,
+                style: OutlinedButton.styleFrom(
+                  backgroundColor: Theme.of(context).brightness == Brightness.dark
+                      ? const Color(0xFF121212)
+                      : Colors.white,
+                  foregroundColor: Theme.of(context).brightness == Brightness.dark
+                      ? Colors.white
+                      : const Color(0xFF1F2937),
+                  elevation: 0,
+                  side: BorderSide(
+                    color: Theme.of(context).brightness == Brightness.dark
+                        ? const Color(0xFF27272A)
+                        : const Color(0xFFD1D5DB),
+                    width: 1.2,
+                  ),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    CustomPaint(
+                      size: const Size(20, 20),
+                      painter: _GoogleLogoPainter(),
+                    ),
+                    const SizedBox(width: 12),
+                    const Text(
+                      'Continuar com o Google',
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                        letterSpacing: 0.2,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ),
+          const SizedBox(height: 24),
+          const Text('Sobre e Legal',
+              style: TextStyle(
+                  color: Colors.grey,
+                  fontSize: 12,
+                  fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          Card(
+            color: bgCard,
+            child: Column(
+              children: [
+                ListTile(
+                  leading: const Icon(Icons.privacy_tip_outlined,
+                      color: Colors.grey),
+                  title: const Text('Política de Privacidade'),
+                  trailing: const Icon(Icons.arrow_forward_ios, size: 16),
+                  onTap: () => _showDocumentoLegal(
+                    titulo: 'Política de Privacidade',
+                    conteudo: _textoPoliticaPrivacidade,
+                  ),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.description_outlined,
+                      color: Colors.grey),
+                  title: const Text('Termos de Uso'),
+                  trailing: const Icon(Icons.arrow_forward_ios, size: 16),
+                  onTap: () => _showDocumentoLegal(
+                    titulo: 'Termos de Uso',
+                    conteudo: _textoTermosUso,
+                  ),
+                ),
+                const Divider(height: 1),
+                const ListTile(
+                  leading: Icon(Icons.info_outline, color: Colors.grey),
+                  title: Text('Versão do Aplicativo'),
+                  trailing: Text(
+                    'v1.0.0',
+                    style: TextStyle(
+                      color: Colors.grey,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
           const SizedBox(height: 80),
         ]);
       },
@@ -627,62 +955,100 @@ class _HomeScreenState extends State<HomeScreen> {
   void _showTxForm({String? initialDesc, Transaction? editing}) {
     String desc = editing?.description ?? initialDesc ?? '';
     double val = editing?.value ?? 0;
-    
-    
-    String type = editing?.type ?? ((desc.toLowerCase().contains('transferência') || desc.toLowerCase().contains('pix')) ? 'receita' : 'despesa');
+
+    String type = editing?.type ??
+        ((desc.toLowerCase().contains('transferência') ||
+                desc.toLowerCase().contains('pix'))
+            ? 'receita'
+            : 'despesa');
 
     String cat = editing?.category ?? 'Outros';
-    
-    
+
     if (editing == null) {
-      if (desc.toLowerCase().contains('mercado') || desc.toLowerCase().contains('ifood')) { cat = 'Alimentação'; type = 'despesa'; }
-      else if (desc.toLowerCase().contains('combustível')) { cat = 'Transporte'; type = 'despesa'; }
-      else if (desc.toLowerCase().contains('farmácia')) { cat = 'Saúde'; type = 'despesa'; }
+      if (desc.toLowerCase().contains('mercado') ||
+          desc.toLowerCase().contains('ifood')) {
+        cat = 'Alimentação';
+        type = 'despesa';
+      } else if (desc.toLowerCase().contains('combustível')) {
+        cat = 'Transporte';
+        type = 'despesa';
+      } else if (desc.toLowerCase().contains('farmácia')) {
+        cat = 'Saúde';
+        type = 'despesa';
+      }
     }
 
-    
     String dropdownCat = kCategories.contains(cat) ? cat : 'Outros';
 
     final descCtrl = TextEditingController(text: desc);
-    final valCtrl = TextEditingController(text: val > 0 ? val.toStringAsFixed(2) : '');
-    final customCatCtrl = TextEditingController(text: dropdownCat == 'Outros' && editing != null ? cat : '');
+    final valCtrl =
+        TextEditingController(text: val > 0 ? val.toStringAsFixed(2) : '');
+    final customCatCtrl = TextEditingController(
+        text: dropdownCat == 'Outros' && editing != null ? cat : '');
 
     showModalBottomSheet(
-      context: context, isScrollControlled: true,
+      context: context,
+      isScrollControlled: true,
       builder: (ctx) => StatefulBuilder(
         builder: (context, setStateModal) => Padding(
-          padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom, top: 20, left: 20, right: 20),
+          padding: EdgeInsets.only(
+              bottom: MediaQuery.of(ctx).viewInsets.bottom,
+              top: 20,
+              left: 20,
+              right: 20),
           child: Column(mainAxisSize: MainAxisSize.min, children: [
-            Text(editing == null ? 'Novo Lançamento' : 'Editar Lançamento', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            Text(editing == null ? 'Novo Lançamento' : 'Editar Lançamento',
+                style:
+                    const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
             const SizedBox(height: 12),
-            
+
             // aqui é a parte do tipo, se é Receita ou Despesa
             SegmentedButton<String>(
               segments: const [
-                ButtonSegment(value: 'despesa', label: Text('Saída'), icon: Icon(Icons.arrow_downward, color: Colors.red)),
-                ButtonSegment(value: 'receita', label: Text('Entrada'), icon: Icon(Icons.arrow_upward, color: Colors.green)),
+                ButtonSegment(
+                    value: 'despesa',
+                    label: Text('Saída'),
+                    icon: Icon(Icons.arrow_downward, color: Colors.red)),
+                ButtonSegment(
+                    value: 'receita',
+                    label: Text('Entrada'),
+                    icon: Icon(Icons.arrow_upward, color: Colors.green)),
               ],
               selected: {type},
-              onSelectionChanged: (Set<String> newSelection) => setStateModal(() => type = newSelection.first),
+              onSelectionChanged: (Set<String> newSelection) =>
+                  setStateModal(() => type = newSelection.first),
             ),
             const SizedBox(height: 12),
 
-            TextField(controller: descCtrl, decoration: const InputDecoration(labelText: 'Descrição', border: OutlineInputBorder())),
+            TextField(
+                controller: descCtrl,
+                decoration: const InputDecoration(
+                    labelText: 'Descrição', border: OutlineInputBorder())),
             const SizedBox(height: 8),
-            TextField(controller: valCtrl, decoration: const InputDecoration(labelText: 'Valor (R\$)', border: OutlineInputBorder()), keyboardType: TextInputType.number),
+            TextField(
+                controller: valCtrl,
+                decoration: const InputDecoration(
+                    labelText: 'Valor (R\$)', border: OutlineInputBorder()),
+                keyboardType: TextInputType.number),
             const SizedBox(height: 8),
-            
+
             DropdownButtonFormField<String>(
               initialValue: dropdownCat,
-              items: kCategories.map((c) => DropdownMenuItem(value: c, child: Text(c))).toList(),
+              items: kCategories
+                  .map((c) => DropdownMenuItem(value: c, child: Text(c)))
+                  .toList(),
               onChanged: (v) => setStateModal(() => dropdownCat = v!),
-              decoration: const InputDecoration(labelText: 'Categoria', border: OutlineInputBorder()),
+              decoration: const InputDecoration(
+                  labelText: 'Categoria', border: OutlineInputBorder()),
             ),
-            
-            
+
             if (dropdownCat == 'Outros') ...[
               const SizedBox(height: 8),
-              TextField(controller: customCatCtrl, decoration: const InputDecoration(labelText: 'Digite a categoria', border: OutlineInputBorder())),
+              TextField(
+                  controller: customCatCtrl,
+                  decoration: const InputDecoration(
+                      labelText: 'Digite a categoria',
+                      border: OutlineInputBorder())),
             ],
 
             const SizedBox(height: 16),
@@ -690,16 +1056,23 @@ class _HomeScreenState extends State<HomeScreen> {
               onPressed: () {
                 val = double.tryParse(valCtrl.text.replaceAll(',', '.')) ?? 0;
                 if (descCtrl.text.isEmpty || val <= 0) return;
-                
-                String categoriaFinal = dropdownCat == 'Outros' && customCatCtrl.text.isNotEmpty ? customCatCtrl.text : dropdownCat;
+
+                String categoriaFinal =
+                    dropdownCat == 'Outros' && customCatCtrl.text.isNotEmpty
+                        ? customCatCtrl.text
+                        : dropdownCat;
 
                 if (editing == null) {
-
-                  // essa parte cria um lançamento, ou ao menos é a ideia 
-                  final tx = Transaction(id: DateTime.now().millisecondsSinceEpoch.toString(), description: descCtrl.text, value: val, type: type, category: categoriaFinal, date: DateTime.now());
+                  // essa parte cria um lançamento, ou ao menos é a ideia
+                  final tx = Transaction(
+                      id: DateTime.now().millisecondsSinceEpoch.toString(),
+                      description: descCtrl.text,
+                      value: val,
+                      type: type,
+                      category: categoriaFinal,
+                      date: DateTime.now());
                   setState(() => _transactions = [tx, ..._transactions]);
                 } else {
-                  
                   setState(() {
                     editing.description = descCtrl.text;
                     editing.value = val;
@@ -707,7 +1080,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     editing.category = categoriaFinal;
                   });
                 }
-                
+
                 Storage.saveTransactions(_transactions);
                 Navigator.pop(ctx);
               },
@@ -722,36 +1095,62 @@ class _HomeScreenState extends State<HomeScreen> {
 
   void _showProventoForm({IncomeSource? editing}) {
     final nameCtrl = TextEditingController(text: editing?.name ?? '');
-    final valCtrl = TextEditingController(text: editing != null ? editing.value.toStringAsFixed(2) : '');
-    final dayCtrl = TextEditingController(text: editing != null ? editing.receiveDay.toString() : '1');
-    final monthCtrl = TextEditingController(text: editing?.receiveMonth?.toString() ?? '');
+    final valCtrl = TextEditingController(
+        text: editing != null ? editing.value.toStringAsFixed(2) : '');
+    final dayCtrl = TextEditingController(
+        text: editing != null ? editing.receiveDay.toString() : '1');
+    final monthCtrl =
+        TextEditingController(text: editing?.receiveMonth?.toString() ?? '');
 
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text(editing == null ? 'Nova Fonte de Renda' : 'Editar Provento'),
+        title:
+            Text(editing == null ? 'Nova Fonte de Renda' : 'Editar Provento'),
         content: Column(mainAxisSize: MainAxisSize.min, children: [
-          TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Nome (Ex: Salário, Aluguel)')),
+          TextField(
+              controller: nameCtrl,
+              decoration: const InputDecoration(
+                  labelText: 'Nome (Ex: Salário, Aluguel)')),
           const SizedBox(height: 8),
-          TextField(controller: valCtrl, decoration: const InputDecoration(labelText: 'Valor (R\$)'), keyboardType: TextInputType.number),
+          TextField(
+              controller: valCtrl,
+              decoration: const InputDecoration(labelText: 'Valor (R\$)'),
+              keyboardType: TextInputType.number),
           const SizedBox(height: 8),
           Row(children: [
-            Expanded(child: TextField(controller: dayCtrl, decoration: const InputDecoration(labelText: 'Dia'), keyboardType: TextInputType.number)),
+            Expanded(
+                child: TextField(
+                    controller: dayCtrl,
+                    decoration: const InputDecoration(labelText: 'Dia'),
+                    keyboardType: TextInputType.number)),
             const SizedBox(width: 8),
-            Expanded(child: TextField(controller: monthCtrl, decoration: const InputDecoration(labelText: 'Mês (Opcional)'), keyboardType: TextInputType.number)),
+            Expanded(
+                child: TextField(
+                    controller: monthCtrl,
+                    decoration:
+                        const InputDecoration(labelText: 'Mês (Opcional)'),
+                    keyboardType: TextInputType.number)),
           ]),
         ]),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancelar')),
           ElevatedButton(
             onPressed: () {
               final v = double.tryParse(valCtrl.text.replaceAll(',', '.')) ?? 0;
               final d = int.tryParse(dayCtrl.text) ?? 1;
-              final m = int.tryParse(monthCtrl.text); 
+              final m = int.tryParse(monthCtrl.text);
 
               if (nameCtrl.text.isEmpty || v <= 0) return;
               if (editing == null) {
-                _incomesList.add(IncomeSource(id: DateTime.now().millisecondsSinceEpoch.toString(), name: nameCtrl.text, value: v, receiveDay: d, receiveMonth: m));
+                _incomesList.add(IncomeSource(
+                    id: DateTime.now().millisecondsSinceEpoch.toString(),
+                    name: nameCtrl.text,
+                    value: v,
+                    receiveDay: d,
+                    receiveMonth: m));
               } else {
                 editing.name = nameCtrl.text;
                 editing.value = v;
@@ -771,39 +1170,67 @@ class _HomeScreenState extends State<HomeScreen> {
 
   void _showInvestimentoForm({Investment? editing}) {
     final nameCtrl = TextEditingController(text: editing?.name ?? '');
-    final amtCtrl = TextEditingController(text: editing != null ? editing.amount.toStringAsFixed(2) : '');
-    final rateCtrl = TextEditingController(text: editing != null ? editing.yieldRate.toStringAsFixed(2) : '');
+    final amtCtrl = TextEditingController(
+        text: editing != null ? editing.amount.toStringAsFixed(2) : '');
+    final rateCtrl = TextEditingController(
+        text: editing != null ? editing.yieldRate.toStringAsFixed(2) : '');
     String selectedType = editing?.type ?? 'Renda Fixa';
 
     showDialog(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (context, setStateModal) => AlertDialog(
-          title: Text(editing == null ? 'Novo Investimento' : 'Editar Investimento'),
+          title: Text(
+              editing == null ? 'Novo Investimento' : 'Editar Investimento'),
           content: Column(mainAxisSize: MainAxisSize.min, children: [
-            TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Nome do Ativo')),
+            TextField(
+                controller: nameCtrl,
+                decoration: const InputDecoration(labelText: 'Nome do Ativo')),
             const SizedBox(height: 8),
             DropdownButtonFormField<String>(
               initialValue: selectedType,
-              items: ['Renda Fixa', 'Ações', 'FIIs', 'Criptomoedas', 'Negócio Próprio'].map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
+              items: [
+                'Renda Fixa',
+                'Ações',
+                'FIIs',
+                'Criptomoedas',
+                'Negócio Próprio'
+              ].map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
               onChanged: (v) => setStateModal(() => selectedType = v!),
               decoration: const InputDecoration(labelText: 'Categoria'),
             ),
             const SizedBox(height: 8),
-            TextField(controller: amtCtrl, decoration: const InputDecoration(labelText: 'Capital Investido (R\$)'), keyboardType: TextInputType.number),
+            TextField(
+                controller: amtCtrl,
+                decoration:
+                    const InputDecoration(labelText: 'Capital Investido (R\$)'),
+                keyboardType: TextInputType.number),
             const SizedBox(height: 8),
-            TextField(controller: rateCtrl, decoration: const InputDecoration(labelText: 'Rendimento Estimado (% a.m.)'), keyboardType: TextInputType.number),
+            TextField(
+                controller: rateCtrl,
+                decoration: const InputDecoration(
+                    labelText: 'Rendimento Estimado (% a.m.)'),
+                keyboardType: TextInputType.number),
           ]),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+            TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Cancelar')),
             ElevatedButton(
               onPressed: () {
-                final a = double.tryParse(amtCtrl.text.replaceAll(',', '.')) ?? 0;
-                final r = double.tryParse(rateCtrl.text.replaceAll(',', '.')) ?? 0;
+                final a =
+                    double.tryParse(amtCtrl.text.replaceAll(',', '.')) ?? 0;
+                final r =
+                    double.tryParse(rateCtrl.text.replaceAll(',', '.')) ?? 0;
                 if (nameCtrl.text.isEmpty || a <= 0) return;
-                
+
                 if (editing == null) {
-                  _investments.add(Investment(id: DateTime.now().millisecondsSinceEpoch.toString(), name: nameCtrl.text, amount: a, yieldRate: r, type: selectedType));
+                  _investments.add(Investment(
+                      id: DateTime.now().millisecondsSinceEpoch.toString(),
+                      name: nameCtrl.text,
+                      amount: a,
+                      yieldRate: r,
+                      type: selectedType));
                 } else {
                   editing.name = nameCtrl.text;
                   editing.amount = a;
@@ -824,28 +1251,47 @@ class _HomeScreenState extends State<HomeScreen> {
 
   void _showFixoForm({FixedExpense? editing}) {
     final nameCtrl = TextEditingController(text: editing?.name ?? '');
-    final valCtrl = TextEditingController(text: editing != null ? editing.value.toStringAsFixed(2) : '');
-    final dayCtrl = TextEditingController(text: editing != null ? editing.dueDay.toString() : '10');
+    final valCtrl = TextEditingController(
+        text: editing != null ? editing.value.toStringAsFixed(2) : '');
+    final dayCtrl = TextEditingController(
+        text: editing != null ? editing.dueDay.toString() : '10');
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(editing == null ? 'Nova Conta Fixa' : 'Editar Conta Fixa'),
         content: Column(mainAxisSize: MainAxisSize.min, children: [
-          TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Nome da Conta (Ex: Aluguel)')),
+          TextField(
+              controller: nameCtrl,
+              decoration: const InputDecoration(
+                  labelText: 'Nome da Conta (Ex: Aluguel)')),
           const SizedBox(height: 8),
-          TextField(controller: valCtrl, decoration: const InputDecoration(labelText: 'Valor Mensal (R\$)'), keyboardType: TextInputType.number),
+          TextField(
+              controller: valCtrl,
+              decoration:
+                  const InputDecoration(labelText: 'Valor Mensal (R\$)'),
+              keyboardType: TextInputType.number),
           const SizedBox(height: 8),
-          TextField(controller: dayCtrl, decoration: const InputDecoration(labelText: 'Dia do Vencimento (1 a 31)'), keyboardType: TextInputType.number),
+          TextField(
+              controller: dayCtrl,
+              decoration: const InputDecoration(
+                  labelText: 'Dia do Vencimento (1 a 31)'),
+              keyboardType: TextInputType.number),
         ]),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancelar')),
           ElevatedButton(
             onPressed: () {
               final v = double.tryParse(valCtrl.text.replaceAll(',', '.')) ?? 0;
               final d = int.tryParse(dayCtrl.text) ?? 10;
               if (nameCtrl.text.isEmpty || v <= 0) return;
               if (editing == null) {
-                _fixed.add(FixedExpense(id: DateTime.now().millisecondsSinceEpoch.toString(), name: nameCtrl.text, value: v, dueDay: d));
+                _fixed.add(FixedExpense(
+                    id: DateTime.now().millisecondsSinceEpoch.toString(),
+                    name: nameCtrl.text,
+                    value: v,
+                    dueDay: d));
               } else {
                 editing.name = nameCtrl.text;
                 editing.value = v;
@@ -867,7 +1313,7 @@ class _HomeScreenState extends State<HomeScreen> {
     if (txs.isNotEmpty) {
       setState(() => _transactions = [...txs, ..._transactions]);
       Storage.saveTransactions(_transactions);
-      
+
       if (!mounted) return;
       showDialog(
         context: context,
@@ -880,17 +1326,29 @@ class _HomeScreenState extends State<HomeScreen> {
               shrinkWrap: true,
               itemCount: txs.length,
               itemBuilder: (c, i) => ListTile(
-                leading: Icon(txs[i].type == 'despesa' ? Icons.remove_circle : Icons.add_circle, 
-                  color: txs[i].type == 'despesa' ? Colors.red : Colors.green),
-                title: Text(txs[i].description, style: const TextStyle(fontSize: 14)),
-                subtitle: Text(txs[i].category, style: const TextStyle(fontSize: 12)),
-                trailing: Text(_fmt.format(txs[i].value), 
-                  style: TextStyle(color: txs[i].type == 'despesa' ? Colors.red : Colors.green, fontWeight: FontWeight.bold)),
+                leading: Icon(
+                    txs[i].type == 'despesa'
+                        ? Icons.remove_circle
+                        : Icons.add_circle,
+                    color:
+                        txs[i].type == 'despesa' ? Colors.red : Colors.green),
+                title: Text(txs[i].description,
+                    style: const TextStyle(fontSize: 14)),
+                subtitle:
+                    Text(txs[i].category, style: const TextStyle(fontSize: 12)),
+                trailing: Text(_fmt.format(txs[i].value),
+                    style: TextStyle(
+                        color: txs[i].type == 'despesa'
+                            ? Colors.red
+                            : Colors.green,
+                        fontWeight: FontWeight.bold)),
               ),
             ),
           ),
           actions: [
-            ElevatedButton(onPressed: () => Navigator.pop(ctx), child: const Text('Concluir'))
+            ElevatedButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Concluir'))
           ],
         ),
       );
@@ -905,11 +1363,12 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _loginGoogle() async {
     try {
       final googleSignIn = GoogleSignIn(
-        serverClientId: '807376845619-web.apps.googleusercontent.com',
+        serverClientId:
+            '807376845619-vvj0bssndd4imevghkvn43vpksf06umm.apps.googleusercontent.com',
       );
-      
+      await googleSignIn.signOut();
       final googleUser = await googleSignIn.signIn();
-      if (googleUser == null) return; 
+      if (googleUser == null) return;
       final googleAuth = await googleUser.authentication;
       final credential = GoogleAuthProvider.credential(
         accessToken: googleAuth.accessToken,
@@ -923,11 +1382,27 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  Widget _resumoItem(String label, double value, Color color) => Column(children: [
-    Text(label, style: const TextStyle(color: Colors.grey, fontSize: 12)),
-    Text(_fmt.format(value), style: TextStyle(color: color, fontWeight: FontWeight.bold, fontSize: 15)),
-  ]);
-  
+  Future<void> _sairConta() async {
+    try {
+      await GoogleSignIn().signOut();
+      await FirebaseAuth.instance.signOut();
+      if (mounted) {
+        setState(() {});
+        _showSnack('Você saiu da conta.');
+      }
+    } catch (e) {
+      _showSnack('Erro ao sair: $e');
+    }
+  }
+
+  Widget _resumoItem(String label, double value, Color color) =>
+      Column(children: [
+        Text(label, style: const TextStyle(color: Colors.grey, fontSize: 12)),
+        Text(_fmt.format(value),
+            style: TextStyle(
+                color: color, fontWeight: FontWeight.bold, fontSize: 15)),
+      ]);
+
   void _showHistoricoCompleto(Color bgCard) {
     showModalBottomSheet(
       context: context,
@@ -944,55 +1419,87 @@ class _HomeScreenState extends State<HomeScreen> {
             children: [
               const SizedBox(height: 12),
               // Tracinho decorativo no topo
-              Container(width: 40, height: 4, decoration: BoxDecoration(color: Colors.grey, borderRadius: BorderRadius.circular(10))),
+              Container(
+                  width: 40,
+                  height: 4,
+                  decoration: BoxDecoration(
+                      color: Colors.grey,
+                      borderRadius: BorderRadius.circular(10))),
               const SizedBox(height: 12),
-              const Text('Todos os Lançamentos', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+              const Text('Todos os Lançamentos',
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
               const SizedBox(height: 16),
-              
+
               Expanded(
                 child: _transactions.isEmpty
-                    ? const Center(child: Text('Nenhum histórico encontrado.', style: TextStyle(color: Colors.grey)))
+                    ? const Center(
+                        child: Text('Nenhum histórico encontrado.',
+                            style: TextStyle(color: Colors.grey)))
                     : ListView.builder(
                         physics: const BouncingScrollPhysics(),
                         itemCount: _transactions.length,
                         itemBuilder: (context, i) {
                           final tx = _transactions[i];
                           final isDespesa = tx.type == 'despesa';
-                          
+
                           return Card(
                             color: bgCard,
-                            margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                            margin: const EdgeInsets.symmetric(
+                                horizontal: 16, vertical: 4),
+                            shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(12)),
                             child: ListTile(
-                              contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                              contentPadding: const EdgeInsets.symmetric(
+                                  horizontal: 16, vertical: 4),
                               leading: CircleAvatar(
-                                backgroundColor: isDespesa ? Colors.red.withValues(alpha: 0.1) : Colors.green.withValues(alpha: 0.1),
-                                child: Icon(isDespesa ? Icons.arrow_downward : Icons.arrow_upward, 
-                                            color: isDespesa ? Colors.red : Colors.green, size: 20),
+                                backgroundColor: isDespesa
+                                    ? Colors.red.withValues(alpha: 0.1)
+                                    : Colors.green.withValues(alpha: 0.1),
+                                child: Icon(
+                                    isDespesa
+                                        ? Icons.arrow_downward
+                                        : Icons.arrow_upward,
+                                    color:
+                                        isDespesa ? Colors.red : Colors.green,
+                                    size: 20),
                               ),
-                              title: Text(tx.description, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-                              subtitle: Text('${DateFormat('dd/MM/yyyy').format(tx.date)}  •  ${tx.category}', 
-                                             style: const TextStyle(fontSize: 12, color: Colors.grey)),
+                              title: Text(tx.description,
+                                  style: const TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 14)),
+                              subtitle: Text(
+                                  '${DateFormat('dd/MM/yyyy').format(tx.date)}  •  ${tx.category}',
+                                  style: const TextStyle(
+                                      fontSize: 12, color: Colors.grey)),
                               trailing: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
                                   Text(
-                                    (isDespesa ? '- ' : '+ ') + _fmt.format(tx.value),
-                                    style: TextStyle(color: isDespesa ? Colors.red : Colors.green, fontWeight: FontWeight.bold, fontSize: 14),
+                                    (isDespesa ? '- ' : '+ ') +
+                                        _fmt.format(tx.value),
+                                    style: TextStyle(
+                                        color: isDespesa
+                                            ? Colors.red
+                                            : Colors.green,
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 14),
                                   ),
                                   const SizedBox(width: 4),
                                   IconButton(
                                     icon: const Icon(Icons.edit, size: 18),
                                     onPressed: () {
-                                      Navigator.pop(ctx); 
-                                      _showTxForm(editing: tx); 
+                                      Navigator.pop(ctx);
+                                      _showTxForm(editing: tx);
                                     },
                                   ),
                                   IconButton(
-                                    icon: const Icon(Icons.delete, size: 18, color: Colors.red),
+                                    icon: const Icon(Icons.delete,
+                                        size: 18, color: Colors.red),
                                     onPressed: () {
-                                      setState(() => _transactions.removeWhere((t) => t.id == tx.id));
-                                      setStateModal(() {}); // Atualiza o histórico (eu acho)
+                                      setState(() => _transactions
+                                          .removeWhere((t) => t.id == tx.id));
+                                      setStateModal(
+                                          () {}); // Atualiza o histórico (eu acho)
                                       Storage.saveTransactions(_transactions);
                                     },
                                   ),
@@ -1009,4 +1516,151 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
     );
   }
+
+  void _showDocumentoLegal({required String titulo, required String conteudo}) {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => Container(
+        height: MediaQuery.of(ctx).size.height * 0.85,
+        decoration: BoxDecoration(
+          color: Theme.of(context).scaffoldBackgroundColor,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+        ),
+        child: Column(
+          children: [
+            const SizedBox(height: 12),
+            Container(
+              width: 40,
+              height: 4,
+              decoration: BoxDecoration(
+                color: Colors.grey,
+                borderRadius: BorderRadius.circular(10),
+              ),
+            ),
+            const SizedBox(height: 16),
+            Text(
+              titulo,
+              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 12),
+            const Divider(height: 1),
+            Expanded(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(20),
+                child: Text(
+                  conteudo,
+                  style: const TextStyle(fontSize: 14, height: 1.6),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  static const String _textoPoliticaPrivacidade = '''
+Última atualização: Novembro de 2026
+
+Esta Política de Privacidade descreve como o aplicativo FinanceCash, desenvolvido e mantido por Paulo Miguel Leão Brilhante, coleta, utiliza, armazena e protege os dados dos usuários, em estrita conformidade com a Lei Geral de Proteção de Dados Pessoais (LGPD — Lei nº 13.709/2018), o Marco Civil da Internet (Lei nº 12.965/2014) e as Políticas do Programa para Desenvolvedores do Google Play.
+
+1. CONTROLADOR E ENCARREGADO DE DADOS (DPO)
+• Controlador: Paulo Miguel Leão Brilhante
+• Canal de Atendimento e Encarregado (DPO): financecash.mb@gmail.com
+
+2. DADOS COLETADOS, FINALIDADE E BASE LEGAL (ART. 7º DA LGPD)
+O FinanceCash aplica o princípio da minimização de dados, coletando apenas o estritamente necessário para suas funcionalidades:
+• Modo Visitante (Armazenamento Local): Você pode utilizar o aplicativo sem criar conta ou fornecer dados pessoais. Nesse modo, todos os registros ficam salvos exclusivamente na memória interna do seu dispositivo.
+• Dados de Autenticação Google (Opcional — Base Legal: Execução de Contrato e Consentimento): Caso opte por ativar a sincronização em nuvem via Google Sign-In / Firebase Authentication, coletamos seu nome de exibição, endereço de e-mail, foto de perfil (URL pública) e identificador único (UID) exclusivamente para autenticar sua conta e vincular seus registros financeiros na nuvem.
+• Registros Financeiros (Base Legal: Execução de Contrato): Receitas, despesas, contas fixas, fontes de renda e investimentos inseridos manualmente, importados via arquivos CSV ou capturados via notificações são processados unicamente para cálculo de saldos, geração de gráficos e exportação de relatórios em PDF pelo próprio usuário.
+• Leitura de Notificações Bancárias (Opcional — Base Legal: Consentimento Expresso): Caso você conceda a permissão de Acesso às Notificações do Android, o aplicativo monitora localmente alertas emitidos exclusivamente por instituições financeiras e carteiras digitais reconhecidas, extraindo apenas valor, descrição e categoria da transação. Mensagens pessoais, SMS privados, e-mails ou notificações de redes sociais são ignorados imediatamente e jamais são armazenados, lidos ou transmitidos.
+
+3. ARMAZENAMENTO, TRANSFERÊNCIA INTERNACIONAL E SEGURANÇA
+• Os dados sincronizados na nuvem são armazenados na infraestrutura do Google Firebase (Google Cloud Platform), que pode operar servidores fora do Brasil, garantindo nível de proteção adequado conforme o Art. 33 da LGPD e certificações internacionais (ISO/IEC 27001 e SOC 2).
+• Todas as comunicações entre o aplicativo e os servidores ocorrem sob criptografia em trânsito (HTTPS/TLS), com regras de segurança que restringem o acesso aos dados exclusivamente ao UID do titular autenticado.
+• Não vendemos, alugamos, cedemos ou monetizamos dados pessoais ou financeiros com terceiros, anunciantes ou corretores de dados.
+
+4. RETENÇÃO E EXCLUSÃO DE DADOS
+• Os dados permanecem armazenados enquanto você mantiver sua conta ativa ou os registros no dispositivo.
+• Você pode editar ou apagar lançamentos individualmente a qualquer momento dentro do próprio aplicativo, revogar a permissão de leitura de notificações nas configurações do Android ou desinstalar o app para apagar os dados locais.
+• Para solicitar a exclusão definitiva da sua conta e de todos os registros armazenados na nuvem, envie um e-mail para financecash.mb@gmail.com com o assunto "Exclusão de Dados". A remoção será concluída em até 15 (quinze) dias úteis.
+
+5. DIREITOS DO TITULAR (ART. 18 DA LGPD)
+Você tem direito a solicitar, a qualquer momento e mediante requisição gratuita ao e-mail financecash.mb@gmail.com: confirmação da existência de tratamento; acesso aos dados; correção de dados incompletos ou desatualizados; portabilidade ou exportação (já disponível via PDF no app); revogação do consentimento; e eliminação dos dados pessoais tratados.
+
+6. PRIVACIDADE DE MENORES DE IDADE
+O FinanceCash não é direcionado a menores de 18 (dezoito) anos e não coleta intencionalmente dados de crianças ou adolescentes sem supervisão de seus responsáveis legais.
+
+7. ALTERAÇÕES NESTA POLÍTICA
+Esta Política poderá ser atualizada para refletir melhorias técnicas ou exigências legais. A data da última revisão estará sempre indicada no topo deste documento.
+''';
+
+  static const String _textoTermosUso = '''
+Última atualização: Novembro de 2026
+
+Bem-vindo ao FinanceCash. Ao baixar, instalar ou utilizar este aplicativo, você declara ter lido, compreendido e concordado integralmente com estes Termos de Uso.
+
+1. OBJETO E NATUREZA DO SERVIÇO
+O FinanceCash é uma ferramenta tecnológica de organização e controle financeiro pessoal desenvolvida por Paulo Miguel Leão Brilhante, destinada ao registro de receitas, despesas, contas fixas, investimentos, importação de extratos em CSV e geração de relatórios em PDF.
+
+2. ISENÇÃO DE RESPONSABILIDADE FINANCEIRA, CONTÁBIL E TRIBUTÁRIA
+• O FinanceCash NÃO é uma instituição financeira, banco, corretora de valores, gestor de recursos ou consultoria de investimentos, não realizando intermediação financeira, movimentação bancária ou custódia de valores.
+• Os saldos, gráficos, percentuais de rendimento e relatórios apresentados têm caráter estritamente informativo e dependem exclusivamente da precisão das informações inseridas ou importadas pelo usuário.
+• Nenhuma informação exibida no aplicativo constitui recomendação de investimento, consultoria financeira, parecer contábil ou orientação fiscal/tributária. Decisões financeiras tomadas com base nos registros do aplicativo são de exclusiva responsabilidade do usuário.
+
+3. LIMITAÇÃO DE RESPONSABILIDADE TÉCNICA E AUTOMAÇÃO
+• O recurso opcional de leitura automática de notificações bancárias e a importação de arquivos CSV dependem do formato de texto emitido por cada instituição financeira e das permissões/restrições de economia de bateria do sistema operacional Android. Eventuais falhas de reconhecimento, atrasos ou duplicidades decorrentes de alterações nos padrões dos bancos não geram responsabilidade civil ao desenvolvedor, cabendo ao usuário conferir periodicamente seus lançamentos.
+• O desenvolvedor não se responsabiliza por perdas de dados locais decorrentes de falha física do aparelho, formatação, perda de acesso à conta Google do usuário ou desinstalação do aplicativo sem sincronização ativa na nuvem.
+
+4. OBRIGAÇÕES DO USUÁRIO
+O usuário compromete-se a utilizar o FinanceCash de forma lícita, a manter a segurança de seu dispositivo e de sua conta Google vinculada, e a não tentar descompilar, realizar engenharia reversa, explorar vulnerabilidades ou distribuir versões modificadas do aplicativo.
+
+5. PROPRIEDADE INTELECTUAL
+Todos os direitos autorais e de propriedade intelectual sobre o código-fonte, arquitetura, layout, logotipos, ícones e a marca FinanceCash pertencem exclusivamente a Paulo Miguel Leão Brilhante, sendo protegidos pela Lei de Direitos Autorais (Lei nº 9.610/1998) e pela Lei de Software (Lei nº 9.609/1998).
+
+6. DISPOSIÇÕES GERAIS E FORO
+Estes Termos são regidos pelas leis da República Federativa do Brasil. Fica eleito o foro da Comarca de Manaus, Estado do Amazonas, para dirimir quaisquer controvérsias oriundas deste instrumento, ressalvado o foro do domicílio do consumidor quando aplicável nos termos do Código de Defesa do Consumidor (Lei nº 8.078/1990).
+
+Contato oficial e suporte: financecash.mb@gmail.com
+''';
+}
+
+class _GoogleLogoPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+    final stroke = w * 0.2;
+    final rect = Rect.fromLTWH(stroke / 2, stroke / 2, w - stroke, h - stroke);
+
+    final paint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = stroke
+      ..strokeCap = StrokeCap.butt;
+
+    paint.color = const Color(0xFFEA4335);
+    canvas.drawArc(rect, -2.4, 1.85, false, paint);
+
+    paint.color = const Color(0xFFFBBC05);
+    canvas.drawArc(rect, 2.5, 1.38, false, paint);
+
+    paint.color = const Color(0xFF34A853);
+    canvas.drawArc(rect, 0.85, 1.65, false, paint);
+
+    paint.color = const Color(0xFF4285F4);
+    canvas.drawArc(rect, -0.05, 0.92, false, paint);
+
+    final barPaint = Paint()
+      ..color = const Color(0xFF4285F4)
+      ..style = PaintingStyle.fill;
+    canvas.drawRect(
+      Rect.fromLTWH(w * 0.5, h * 0.41, w * 0.46, stroke * 0.92),
+      barPaint,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }

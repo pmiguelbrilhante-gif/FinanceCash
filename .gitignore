@@ -37,3 +37,16 @@ app.*.map.json
 
 lib/firebase_options.dart
 web/firebase-messaging-sw.js
+
+# Configurações locais
+.firebase/
+.vscode/
+
+# Arquivos sensíveis do Firebase
+android/app/google-services.json
+ios/Runner/GoogleService-Info.plist
+lib/firebase_options.dart
+
+# Chaves de assinatura da Play Store
+*.jks
+*.keystore
