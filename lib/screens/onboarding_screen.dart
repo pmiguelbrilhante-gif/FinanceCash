@@ -48,7 +48,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                 width: _page == i ? 24 : 8,
                 height: 8,
                 decoration: BoxDecoration(
-                  color: _page == i ? const Color(0xFF1d4ed8) : Colors.grey.shade700,
+                  color: _page == i ? Colors.white : Colors.grey.shade800,
                   borderRadius: BorderRadius.circular(4),
                 ),
               )),
@@ -68,8 +68,8 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
               child: ElevatedButton(
                 onPressed: _next,
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFF1d4ed8),
-                  foregroundColor: Colors.white,
+                  backgroundColor: Colors.white,
+                  foregroundColor: Colors.black,
                   padding: const EdgeInsets.symmetric(vertical: 16),
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                 ),
@@ -85,17 +85,28 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     );
   }
 
+  Widget _buildIconBadge(IconData icon) => Container(
+    width: 96,
+    height: 96,
+    decoration: BoxDecoration(
+      color: const Color(0xFF121212),
+      borderRadius: BorderRadius.circular(24),
+      border: Border.all(color: const Color(0xFF27272A)),
+    ),
+    child: Icon(icon, size: 44, color: Colors.white),
+  );
+
   // tela de boas-vindas
-  Widget _buildPage1() => const Padding(
-    padding: EdgeInsets.all(32),
+  Widget _buildPage1() => Padding(
+    padding: const EdgeInsets.all(32),
     child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-      Text('💰', style: TextStyle(fontSize: 80)),
-      SizedBox(height: 32),
-      Text('Bem-vindo ao FinanceCash',
-          style: TextStyle(fontSize: 26, fontWeight: FontWeight.bold),
+      _buildIconBadge(Icons.account_balance_wallet_outlined),
+      const SizedBox(height: 32),
+      const Text('Bem-vindo ao FinanceCash',
+          style: TextStyle(color: Colors.white, fontSize: 26, fontWeight: FontWeight.bold),
           textAlign: TextAlign.center),
-      SizedBox(height: 16),
-      Text(
+      const SizedBox(height: 16),
+      const Text(
         'Sua nova central de gestão financeira.\n\nAssuma o controle absoluto, descubra exatamente para onde o seu dinheiro está indo e tome decisões mais inteligentes no dia a dia.',
         style: TextStyle(color: Colors.grey, fontSize: 15, height: 1.6),
         textAlign: TextAlign.center,
@@ -103,18 +114,18 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     ]),
   );
 
-
-  Widget _buildPage2() => const Padding(
-    padding: EdgeInsets.all(32),
+  // tela de automacao e importação
+  Widget _buildPage2() => Padding(
+    padding: const EdgeInsets.all(32),
     child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-      Text('📂', style: TextStyle(fontSize: 80)),
-      SizedBox(height: 32),
-      Text('Importação Simples',
-          style: TextStyle(fontSize: 26, fontWeight: FontWeight.bold),
+      _buildIconBadge(Icons.notifications_active_outlined),
+      const SizedBox(height: 32),
+      const Text('Automação e Importação',
+          style: TextStyle(color: Colors.white, fontSize: 26, fontWeight: FontWeight.bold),
           textAlign: TextAlign.center),
-      SizedBox(height: 16),
-      Text(
-        'Chega de digitar tudo do zero!\n\nImporte os extratos bancários em formato CSV com poucos cliques ou registre seus ganhos e despesas manualmente de forma rápida.',
+      const SizedBox(height: 16),
+      const Text(
+        'Chega de digitar tudo do zero!\n\nAtive a leitura automática de notificações bancárias, importe extratos em formato CSV ou registre seus lançamentos manualmente em segundos.',
         style: TextStyle(color: Colors.grey, fontSize: 15, height: 1.6),
         textAlign: TextAlign.center,
       ),
@@ -128,11 +139,11 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
       _buildMiniChart(),
       const SizedBox(height: 32),
       const Text('Visão Clara e Completa',
-          style: TextStyle(fontSize: 26, fontWeight: FontWeight.bold),
+          style: TextStyle(color: Colors.white, fontSize: 26, fontWeight: FontWeight.bold),
           textAlign: TextAlign.center),
       const SizedBox(height: 16),
       const Text(
-        'Acompanhe a evolução do seu patrimônio com gráficos semanais, mensais e anuais.\n\nExporte relatórios em PDF de cair o queixo e alcance suas metas financeiras!',
+        'Acompanhe a evolução do seu patrimônio com gráficos detalhados e controle de investimentos.\n\nExporte relatórios em PDF prontos para compartilhar e alcance suas metas financeiras!',
         style: TextStyle(color: Colors.grey, fontSize: 15, height: 1.6),
         textAlign: TextAlign.center,
       ),

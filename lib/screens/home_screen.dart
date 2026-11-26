@@ -14,6 +14,7 @@ import 'package:google_sign_in/google_sign_in.dart';
 import 'dart:async';
 import 'package:notification_listener_service/notification_listener_service.dart';
 import '../services/parser.dart';
+import '../services/idioma_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 const kBlue = Color(0xFF1d4ed8);
@@ -33,7 +34,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   int _tab = 0;
   final _pageCtrl = PageController();
-  final _fmt = NumberFormat.simpleCurrency(locale: 'pt_BR');
+  NumberFormat get _fmt => IdiomaService.formatadorMoeda();
 
   bool _leitorAtivo = false;
 
@@ -53,6 +54,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    IdiomaService.carregar();
     AutoTrackerService.addListener(_onAutoTx);
     _verificarStatusLeitor();
 
@@ -207,47 +209,50 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final bgCard = isDark ? const Color(0xFF121212) : Colors.white;
 
-    return Scaffold(
-      appBar: AppBar(
-        elevation: 0,
-        title: const Text('FinanceCash',
-            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 22)),
-      ),
-      body: PageView(
-        controller: _pageCtrl,
-        dragStartBehavior: DragStartBehavior.start,
-        onPageChanged: (i) => setState(() => _tab = i),
-        children: [
-          _buildDashboard(bgCard, isDark),
-          _buildFinanceiro(bgCard, isDark),
-          _buildConfiguracoes(bgCard, isDark),
-        ],
-      ),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _tab,
-        onDestinationSelected: _goToTab,
-        destinations: const [
-          NavigationDestination(
-              icon: Icon(Icons.dashboard_outlined),
-              selectedIcon: Icon(Icons.dashboard),
-              label: 'Home'),
-          NavigationDestination(
-              icon: Icon(Icons.account_balance_wallet_outlined),
-              selectedIcon: Icon(Icons.account_balance_wallet),
-              label: 'Financeiro'),
-          NavigationDestination(
-              icon: Icon(Icons.settings_outlined),
-              selectedIcon: Icon(Icons.settings),
-              label: 'Configurações'),
-        ],
-      ),
+    return ValueListenableBuilder<String>(
+      valueListenable: IdiomaService.idiomaAtual,
+      builder: (context, lang, _) => Scaffold(
+        appBar: AppBar(
+          elevation: 0,
+          title: const Text('FinanceCash',
+              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 22)),
+        ),
+        body: PageView(
+          controller: _pageCtrl,
+          dragStartBehavior: DragStartBehavior.start,
+          onPageChanged: (i) => setState(() => _tab = i),
+          children: [
+            _buildDashboard(bgCard, isDark),
+            _buildFinanceiro(bgCard, isDark),
+            _buildConfiguracoes(bgCard, isDark),
+          ],
+        ),
+        bottomNavigationBar: NavigationBar(
+          selectedIndex: _tab,
+          onDestinationSelected: _goToTab,
+          destinations: [
+            NavigationDestination(
+                icon: const Icon(Icons.dashboard_outlined),
+                selectedIcon: const Icon(Icons.dashboard),
+                label: IdiomaService.t('home', lang)),
+            NavigationDestination(
+                icon: const Icon(Icons.account_balance_wallet_outlined),
+                selectedIcon: const Icon(Icons.account_balance_wallet),
+                label: IdiomaService.t('financeiro', lang)),
+            NavigationDestination(
+                icon: const Icon(Icons.settings_outlined),
+                selectedIcon: const Icon(Icons.settings),
+                label: IdiomaService.t('configuracoes', lang)),
+          ],
+        ),
       floatingActionButton: _tab == 0
-          ? FloatingActionButton(
-              onPressed: () => _showTxForm(),
-              backgroundColor: kBlue,
-              child: const Icon(Icons.add, color: Colors.white),
-            )
-          : null,
+            ? FloatingActionButton(
+                onPressed: () => _showTxForm(),
+                backgroundColor: kBlue,
+                child: const Icon(Icons.add, color: Colors.white),
+              )
+            : null,
+      ),
     );
   }
 
@@ -287,8 +292,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             ),
           ),
           child: Column(children: [
-            const Text('Saldo Real Atual',
-                style: TextStyle(color: Colors.grey, fontSize: 13)),
+            Text(IdiomaService.t('saldo_atual'),
+                style: const TextStyle(color: Colors.grey, fontSize: 13)),
             const SizedBox(height: 4),
             Text(_fmt.format(_balance),
                 style: TextStyle(
@@ -299,9 +304,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                _resumoItem(
-                    'Entradas', _totalProventos + _incomesTx, Colors.green),
-                _resumoItem('Saídas', _expensesTx + _fixedTotal, Colors.red),
+                _resumoItem(IdiomaService.t('entradas'),
+                    _totalProventos + _incomesTx, Colors.green),
+                _resumoItem(IdiomaService.t('saidas'),
+                    _expensesTx + _fixedTotal, Colors.red),
               ],
             ),
           ]),
@@ -316,23 +322,23 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               border: Border.all(color: kBlue.withValues(alpha: 0.4))),
           child:
               Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            const Row(children: [
-              Icon(Icons.upload_file, color: kBlue, size: 20),
-              SizedBox(width: 8),
-              Text('Importar Extrato Bancário',
-                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+            Row(children: [
+              const Icon(Icons.upload_file, color: kBlue, size: 20),
+              const SizedBox(width: 8),
+              Text(IdiomaService.t('importar_extrato'),
+                  style: const TextStyle(
+                      fontWeight: FontWeight.bold, fontSize: 15)),
             ]),
             const SizedBox(height: 4),
-            const Text(
-                'Importe o extrato em CSV para registrar lançamentos automaticamente.',
-                style: TextStyle(color: Colors.grey, fontSize: 12)),
+            Text(IdiomaService.t('importar_desc'),
+                style: const TextStyle(color: Colors.grey, fontSize: 12)),
             const SizedBox(height: 12),
             SizedBox(
               width: double.infinity,
               child: ElevatedButton.icon(
                 onPressed: _importarExtrato,
                 icon: const Icon(Icons.folder_open_outlined, size: 18),
-                label: const Text('Selecionar arquivo (CSV)'),
+                label: Text(IdiomaService.t('selecionar_csv')),
                 style: ElevatedButton.styleFrom(
                     backgroundColor: kBlue,
                     foregroundColor: Colors.white,
@@ -359,7 +365,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         ),
         const SizedBox(height: 20),
 
-        const Text('Finance Analysis (Evolução Mensal)',
+        const Text('Gráfico Financeiro',
             style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
         const SizedBox(height: 8),
         if (txMes.isNotEmpty) ...[
@@ -778,17 +784,40 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   fontWeight: FontWeight.bold)),
           const SizedBox(height: 8),
           SwitchListTile(
-            title: const Text('Modo Claro'),
-            subtitle: const Text('Alternar entre tema escuro e claro'),
+            title: Text(IdiomaService.t('modo_claro')),
+            subtitle: Text(IdiomaService.t('modo_claro_desc')),
             value: !isDark,
             activeThumbColor: kBlue,
             onChanged: (val) {
               themeNotifier.value = val ? ThemeMode.light : ThemeMode.dark;
             },
           ),
+          const SizedBox(height: 8),
+          Card(
+            color: bgCard,
+            child: ListTile(
+              leading: const Icon(Icons.language, color: kBlue),
+              title: Text(IdiomaService.t('idioma')),
+              subtitle: Text(IdiomaService.t('idioma_desc')),
+              trailing: DropdownButton<String>(
+                value: IdiomaService.idiomaAtual.value,
+                underline: const SizedBox(),
+                items: const [
+                  DropdownMenuItem(value: 'pt', child: Text('Português')),
+                  DropdownMenuItem(value: 'en', child: Text('English')),
+                  DropdownMenuItem(value: 'es', child: Text('Español')),
+                ],
+                onChanged: (novoIdioma) async {
+                  if (novoIdioma != null) {
+                    await IdiomaService.alterarIdioma(novoIdioma);
+                  }
+                },
+              ),
+            ),
+          ),
           const SizedBox(height: 24),
-          const Text('Configurações',
-              style: TextStyle(
+          Text(IdiomaService.t('configuracoes'),
+              style: const TextStyle(
                   color: Colors.grey,
                   fontSize: 12,
                   fontWeight: FontWeight.bold)),
@@ -1356,8 +1385,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _exportarRelatorio(List<Transaction> txs) async {
-    await RelatorioExporter.exportar(transacoes: txs, gastosFixos: _fixedTotal);
-    _showSnack('Relatório PDF gerado com sucesso!');
+    await RelatorioExporter.exportar(
+      transacoes: txs,
+      gastosFixos: _fixedTotal,
+      proventosTotais: _totalProventos,
+    );
+    _showSnack(IdiomaService.t('pdf_sucesso'));
   }
 
   Future<void> _loginGoogle() async {
