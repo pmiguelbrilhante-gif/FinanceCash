@@ -92,11 +92,7 @@ class ExtratoImporter {
       }
 
       final nomeLimpo = _limparNomeExtrato(descricaoOriginal);
-      String categoria = _classificarCategoria(nomeLimpo);
-
-      if (categoria == 'Outros') {
-        categoria = _resumirNome(nomeLimpo);
-      }
+      final categoria = _classificarCategoria(nomeLimpo);
 
       resultado.add(Transaction(
         id: 'csv_${data.millisecondsSinceEpoch}_${i}_${DateTime.now().microsecondsSinceEpoch}',
@@ -114,7 +110,10 @@ class ExtratoImporter {
 
   static String _limparNomeExtrato(String descricao) {
     String texto = descricao;
-    
+
+    // remove números no inicio do nome "0012345 - LOJA" (confia)
+    texto = texto.replaceAll(RegExp(r'^\d{3,}\s*[-/|:]?\s*'), '');
+
     final partes = texto.split(RegExp(r'\s+-\s+'));
     if (partes.length > 1) {
       final p0 = partes[0].toLowerCase();
@@ -123,11 +122,12 @@ class ExtratoImporter {
       }
     }
 
+    texto = texto.replaceAll(RegExp(r'^\d{3,}\s*[-/|:]?\s*'), '');
     texto = texto.replaceAll(RegExp(r'\d{2}\.\d{3}\.\d{3}/\d{4}-\d{2}.*'), '');
-    texto = texto.replaceAll(RegExp(r'\*\*\*.*\*\*\*.*'), ''); 
+    texto = texto.replaceAll(RegExp(r'\*\*\*.*\*\*\*.*'), '');
     texto = texto.replaceAll(RegExp(r'- BCO.*|- Banco.*|- Instituição.*|- Agência.*', caseSensitive: false), '');
-    
-    texto = texto.trim();
+    texto = texto.replaceAll(RegExp(r'\s+'), ' ').trim();
+
     if (texto.isEmpty) return 'Lançamento';
 
     return texto.split(' ').map((word) {
@@ -135,16 +135,6 @@ class ExtratoImporter {
       if (word.length <= 2 && !RegExp(r'[A-Z]', caseSensitive: false).hasMatch(word)) return word.toLowerCase();
       return word[0].toUpperCase() + word.substring(1).toLowerCase();
     }).join(' ');
-  }
-
-  static String _resumirNome(String nomeCompleto) {
-    final p = nomeCompleto.split(' ').where((w) => w.length > 2).toList();
-    if (p.length >= 2) {
-      return '${p[0]} ${p[1]}';
-    } else if (p.isNotEmpty) {
-      return p[0];
-    }
-    return 'Outros';
   }
 
   static List<String> _separarLinha(String linha, String separador) {

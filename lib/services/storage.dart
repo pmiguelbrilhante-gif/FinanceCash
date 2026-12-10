@@ -19,7 +19,7 @@ class Storage {
       final list = doc.data()?['list'] as List? ?? [];
       return list.map((e) => Transaction.fromJson(Map<String, dynamic>.from(e))).toList();
     } catch (e) {
-      debugPrint('🚨 ERRO AO CARREGAR TRANSAÇÕES (UID: $uid): $e');
+      debugPrint('!!!ERRO AO CARREGAR TRANSAÇÕES (UID: $uid): $e');
       return [];
     }
   }
@@ -32,7 +32,7 @@ class Storage {
       });
       debugPrint('✅ TRANSAÇÕES SALVAS COM SUCESSO (UID: $uid)');
     } catch (e) {
-      debugPrint('🚨 ERRO AO SALVAR TRANSAÇÕES (UID: $uid): $e');
+      debugPrint('!!!ERRO AO SALVAR TRANSAÇÕES (UID: $uid): $e');
     }
   }
 
@@ -45,7 +45,7 @@ class Storage {
       final list = doc.data()?['list'] as List? ?? [];
       return list.map((e) => IncomeSource.fromJson(Map<String, dynamic>.from(e))).toList();
     } catch (e) {
-      debugPrint('🚨 ERRO AO CARREGAR PROVENTOS (UID: $uid): $e');
+      debugPrint('!!!ERRO AO CARREGAR PROVENTOS (UID: $uid): $e');
       return [];
     }
   }
@@ -57,7 +57,7 @@ class Storage {
         'list': list.map((e) => e.toJson()).toList()
       });
     } catch (e) {
-      debugPrint('🚨 ERRO AO SALVAR PROVENTOS (UID: $uid): $e');
+      debugPrint('!!!ERRO AO SALVAR PROVENTOS (UID: $uid): $e');
     }
   }
 
@@ -70,7 +70,7 @@ class Storage {
       final list = doc.data()?['list'] as List? ?? [];
       return list.map((e) => Investment.fromJson(Map<String, dynamic>.from(e))).toList();
     } catch (e) {
-      debugPrint('🚨 ERRO AO CARREGAR INVESTIMENTOS (UID: $uid): $e');
+      debugPrint('!!!ERRO AO CARREGAR INVESTIMENTOS (UID: $uid): $e');
       return [];
     }
   }
@@ -82,7 +82,7 @@ class Storage {
         'list': list.map((e) => e.toJson()).toList()
       });
     } catch (e) {
-      debugPrint('🚨 ERRO AO SALVAR INVESTIMENTOS (UID: $uid): $e');
+      debugPrint('!!!ERRO AO SALVAR INVESTIMENTOS (UID: $uid): $e');
     }
   }
 
@@ -95,7 +95,7 @@ class Storage {
       final list = doc.data()?['list'] as List? ?? [];
       return list.map((e) => FixedExpense.fromJson(Map<String, dynamic>.from(e))).toList();
     } catch (e) {
-      debugPrint('🚨 ERRO AO CARREGAR CONTAS FIXAS (UID: $uid): $e');
+      debugPrint('!!!ERRO AO CARREGAR CONTAS FIXAS (UID: $uid): $e');
       return [];
     }
   }
@@ -107,7 +107,57 @@ class Storage {
         'list': list.map((e) => e.toJson()).toList()
       });
     } catch (e) {
-      debugPrint('🚨 ERRO AO SALVAR CONTAS FIXAS (UID: $uid): $e');
+      debugPrint('!!!ERRO AO SALVAR CONTAS FIXAS (UID: $uid): $e');
+    }
+  }
+
+  // CARTÕES DE CRÉDITO
+  static Future<List<CreditCard>> loadCards([String? targetUid]) async {
+    final uid = targetUid ?? currentUid ?? 'visitante';
+    try {
+      final doc = await _db.collection('users').doc(uid).collection('data').doc('cards').get();
+      if (!doc.exists) return [];
+      final list = doc.data()?['list'] as List? ?? [];
+      return list.map((e) => CreditCard.fromJson(Map<String, dynamic>.from(e))).toList();
+    } catch (e) {
+      debugPrint('!!!ERRO AO CARREGAR CARTÕES (UID: $uid): $e');
+      return [];
+    }
+  }
+
+  static Future<void> saveCards(List<CreditCard> list, [String? targetUid]) async {
+    final uid = targetUid ?? currentUid ?? 'visitante';
+    try {
+      await _db.collection('users').doc(uid).collection('data').doc('cards').set({
+        'list': list.map((c) => c.toJson()).toList()
+      });
+    } catch (e) {
+      debugPrint('!!!ERRO AO SALVAR CARTÕES (UID: $uid): $e');
+    }
+  }
+
+  // ORÇAMENTOS POR CATEGORIA
+  static Future<List<CategoryBudget>> loadBudgets([String? targetUid]) async {
+    final uid = targetUid ?? currentUid ?? 'visitante';
+    try {
+      final doc = await _db.collection('users').doc(uid).collection('data').doc('budgets').get();
+      if (!doc.exists) return [];
+      final list = doc.data()?['list'] as List? ?? [];
+      return list.map((e) => CategoryBudget.fromJson(Map<String, dynamic>.from(e))).toList();
+    } catch (e) {
+      debugPrint('!!!ERRO AO CARREGAR ORÇAMENTOS (UID: $uid): $e');
+      return [];
+    }
+  }
+
+  static Future<void> saveBudgets(List<CategoryBudget> list, [String? targetUid]) async {
+    final uid = targetUid ?? currentUid ?? 'visitante';
+    try {
+      await _db.collection('users').doc(uid).collection('data').doc('budgets').set({
+        'list': list.map((b) => b.toJson()).toList()
+      });
+    } catch (e) {
+      debugPrint('!!!ERRO AO SALVAR ORÇAMENTOS (UID: $uid): $e');
     }
   }
 

@@ -35,7 +35,7 @@ class IdiomaService {
 
   static const Map<String, Map<String, String>> _textos = {
     'pt': {
-      'home': 'Home',
+      'início': 'Início',
       'financeiro': 'Financeiro',
       'configuracoes': 'Configurações',
       'saldo_atual': 'Saldo Real Atual',
@@ -45,7 +45,7 @@ class IdiomaService {
       'importar_desc': 'Importe o extrato em CSV para registrar lançamentos automaticamente.',
       'selecionar_csv': 'Selecionar arquivo (CSV)',
       'atalhos': 'Atalhos de Lançamento',
-      'evolucao_mensal': 'Gráfico Financeiro',
+      'evolucao_mensal': 'Evolução Mensal',
       'sem_movimentacao': 'Nenhuma movimentação este mês.',
       'ultimos_lancamentos': 'Últimos Lançamentos',
       'sem_historico': 'Nenhum histórico encontrado.',
@@ -72,7 +72,7 @@ class IdiomaService {
       'versao': 'Versão do Aplicativo',
     },
     'en': {
-      'home': 'Home',
+      'início': 'Start',
       'financeiro': 'Finance',
       'configuracoes': 'Settings',
       'saldo_atual': 'Current Net Balance',
@@ -109,7 +109,7 @@ class IdiomaService {
       'versao': 'App Version',
     },
     'es': {
-      'home': 'Inicio',
+      'início': 'Inicio',
       'financeiro': 'Finanzas',
       'configuracoes': 'Ajustes',
       'saldo_atual': 'Saldo Real Actual',
