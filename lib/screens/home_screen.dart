@@ -965,7 +965,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   leading: Icon(Icons.info_outline, color: Colors.grey),
                   title: Text('Versão do Aplicativo'),
                   trailing: Text(
-                    'v1.0.0',
+                    'v1.1.0',
                     style: TextStyle(
                       color: Colors.grey,
                       fontWeight: FontWeight.w600,

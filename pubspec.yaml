@@ -1,7 +1,7 @@
 name: financecash
 description: Aplicativo de gestão financeira.
 publish_to: 'none'
-version: 1.0.9
+version: 1.1.0
 
 environment:
   sdk: '>=3.0.0 <4.0.0'
