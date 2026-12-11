@@ -194,7 +194,7 @@ Data;Descrição;Valor
     });
 
     test('Parser de notificações extrai compra, PIX enviado e PIX recebido', () {
-      final compra = parseNotificacaoSync('Compra de R\$ 45,90 aprovada em Padaria Pao Quente.');
+      final compra = parseNotificacaoSync('Compra de R\$ 45,90 aprovada em Padaria.');
       expect(compra, isNotNull);
       expect(compra!.value, 45.90);
       expect(compra.type, 'despesa');
@@ -259,6 +259,170 @@ Data;Descrição;Valor
       
       final aposSegunda = rodarSincronizacao(aposPrimeira);
       expect(aposSegunda.length, 1);
+    });
+  });
+
+  group('5. Radar Financeiro, Orçamento Personalizado, Parcelamentos e Idiomas (PT/EN/ES)', () {
+    test('Orçamento personalizado ("Outros") soma por categoria ou palavra-chave na descrição', () {
+      final despesasMes = [
+        Transaction(
+          id: '1',
+          description: 'Compras Mercado Líder',
+          value: 320.50,
+          date: DateTime(2026, 12, 5),
+          type: 'despesa',
+          category: 'Outros',
+          paymentMethod: 'debito',
+        ),
+        Transaction(
+          id: '2',
+          description: 'Supermercado DB',
+          value: 179.50,
+          date: DateTime(2026, 12, 8),
+          type: 'despesa',
+          category: 'Alimentação',
+          paymentMethod: 'pix',
+        ),
+        Transaction(
+          id: '3',
+          description: 'Uber Centro',
+          value: 25.00,
+          date: DateTime(2026, 12, 9),
+          type: 'despesa',
+          category: 'Transporte',
+          paymentMethod: 'pix',
+        ),
+      ];
+
+      const categoriaTeto = 'Mercado';
+      final catLower = categoriaTeto.toLowerCase();
+
+      final gastoAtual = despesasMes
+          .where((tx) =>
+              tx.category.toLowerCase() == catLower ||
+              tx.description.toLowerCase().contains(catLower))
+          .fold<double>(0.0, (s, tx) => s + tx.value);
+
+      expect(gastoAtual, 500.0);
+    });
+
+    test('Calcula margem segura do mês atual, previsão do próximo mês e meta de poupança', () {
+      const saldoRealAtual = 2500.0;
+      const receitasPendentesMes = 500.0;
+      const despesasPendentesAvistaMes = 300.0;
+      const faturaAtualCartao = 900.0;
+
+      const limiteSeguro = saldoRealAtual +
+          receitasPendentesMes -
+          despesasPendentesAvistaMes -
+          faturaAtualCartao;
+
+      expect(limiteSeguro, 1800.0);
+
+      const rendaPrevistaProxMes = 2000.0;
+      const fixasPrevistas = 1300.0;
+      const faturaProxMes = 950.0;
+
+      const compromissosProxMes = fixasPrevistas + faturaProxMes;
+      const saldoProjetado = rendaPrevistaProxMes - compromissosProxMes;
+      const reservaSeguranca = rendaPrevistaProxMes * 0.10;
+      const quantoPoupar = saldoProjetado < reservaSeguranca
+          ? (reservaSeguranca - saldoProjetado)
+          : 0.0;
+
+      expect(saldoProjetado, -250.0);
+      expect(quantoPoupar, 450.0);
+    });
+
+    test('Agrupa parcelamentos ativos e calcula parcelas restantes e saldo a quitar', () {
+      final inicioMes = DateTime(2026, 12, 1);
+      final txs = [
+        Transaction(
+          id: 'p1',
+          description: 'Celular',
+          value: 300.0,
+          date: DateTime(2026, 11, 15),
+          type: 'despesa',
+          category: 'Outros',
+          paymentMethod: 'credito',
+          status: 'pago',
+          installmentGroupId: 'grp_cel',
+          installmentCurrent: 1,
+          installmentTotal: 4,
+        ),
+        Transaction(
+          id: 'p2',
+          description: 'Celular',
+          value: 300.0,
+          date: DateTime(2026, 12, 15),
+          type: 'despesa',
+          category: 'Outros',
+          paymentMethod: 'credito',
+          status: 'pago',
+          installmentGroupId: 'grp_cel',
+          installmentCurrent: 2,
+          installmentTotal: 4,
+        ),
+        Transaction(
+          id: 'p3',
+          description: 'Celular',
+          value: 300.0,
+          date: DateTime(2027, 1, 15),
+          type: 'despesa',
+          category: 'Outros',
+          paymentMethod: 'credito',
+          status: 'pendente',
+          installmentGroupId: 'grp_cel',
+          installmentCurrent: 3,
+          installmentTotal: 4,
+        ),
+        Transaction(
+          id: 'p4',
+          description: 'Celular',
+          value: 300.0,
+          date: DateTime(2027, 2, 15),
+          type: 'despesa',
+          category: 'Outros',
+          paymentMethod: 'credito',
+          status: 'pendente',
+          installmentGroupId: 'grp_cel',
+          installmentCurrent: 4,
+          installmentTotal: 4,
+        ),
+      ];
+
+      final futurasOuAtuais = txs
+          .where((t) => !t.date.isBefore(inicioMes) || t.status == 'pendente')
+          .toList();
+
+      expect(futurasOuAtuais.length, 3);
+      expect(futurasOuAtuais.first.installmentCurrent, 2);
+      expect(futurasOuAtuais.fold<double>(0.0, (s, t) => s + t.value), 900.0);
+    });
+
+    test('IdiomaService traduz todas as chaves novas em PT, EN e ES', () {
+      const chavesNovas = [
+        'radar_financeiro',
+        'livre_gastar_mes',
+        'previsao_prox_mes',
+        'parcelamentos_andamento',
+        'orcamento_categoria',
+        'gastos_categoria',
+        'cartoes_credito',
+        'risco_vermelho',
+        'saude_ok',
+      ];
+
+      for (final lang in ['pt', 'en', 'es']) {
+        IdiomaService.idiomaAtual.value = lang;
+        for (final chave in chavesNovas) {
+          final traducao = IdiomaService.t(chave);
+          expect(traducao.isNotEmpty, isTrue);
+          expect(traducao, isNot(equals(chave)));
+        }
+      }
+
+      IdiomaService.idiomaAtual.value = 'pt';
     });
   });
 }

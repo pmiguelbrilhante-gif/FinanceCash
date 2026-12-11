@@ -1,7 +1,7 @@
 name: financecash
 description: Aplicativo de gestão financeira.
 publish_to: 'none'
-version: 1.1.1
+version: 1.1.3+13
 
 environment:
   sdk: '>=3.0.0 <4.0.0'
@@ -40,3 +40,4 @@ flutter:
   uses-material-design: true
   assets:
     - assets/
+    - pubspec.yaml

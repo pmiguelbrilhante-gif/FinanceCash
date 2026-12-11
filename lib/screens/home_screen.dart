@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/gestures.dart';
 import 'package:intl/intl.dart';
 import 'package:fl_chart/fl_chart.dart';
@@ -39,6 +40,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   NumberFormat get _fmt => IdiomaService.formatadorMoeda();
 
   bool _leitorAtivo = false;
+  bool _modoSelecao = false;
+  final Set<String> _selecionadosIds = {};
+  String _versaoApp = '';
 
   final List<String> _shortcuts = [
     'Pix',
@@ -55,6 +59,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    _carregarVersaoYaml();
     WidgetsBinding.instance.addObserver(this);
     IdiomaService.carregar();
     AutoTrackerService.addListener(_onAutoTx);
@@ -297,6 +302,110 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         .fold(0, (s, t) => s + t.value);
   }
 
+  // valor que eu posso gastar esse mês sem ficar no vermelho
+  double get _limiteSeguroMesAtual {
+    final now = DateTime.now();
+    final receitasPendentesMes = _transactions
+        .where((t) =>
+            t.type == 'receita' &&
+            t.status == 'pendente' &&
+            t.date.year == now.year &&
+            t.date.month == now.month)
+        .fold(0.0, (s, t) => s + t.value);
+
+    final despesasPendentesAvistaMes = _transactions
+        .where((t) =>
+            t.type == 'despesa' &&
+            t.status == 'pendente' &&
+            t.paymentMethod != 'credito' &&
+            t.date.year == now.year &&
+            t.date.month == now.month)
+        .fold(0.0, (s, t) => s + t.value);
+
+    return _balance +
+        receitasPendentesMes -
+        despesasPendentesAvistaMes -
+        _faturaAtualTotal;
+  }
+
+  // projeção de saldo do próximo mês
+  Map<String, double> get _previsaoProximoMes {
+    final now = DateTime.now();
+    final proxMesData = DateTime(now.year, now.month + 1, 1);
+
+    final rendaPrevista = _incomesList
+        .where((i) =>
+            i.receiveMonth == null || i.receiveMonth == proxMesData.month)
+        .fold(0.0, (s, i) => s + i.value);
+
+    final fixasPrevistas = _fixed.fold(0.0, (s, f) => s + f.value);
+
+    final faturaProxMes = _transactions
+        .where((t) =>
+            t.type == 'despesa' &&
+            t.paymentMethod == 'credito' &&
+            t.date.year == proxMesData.year &&
+            t.date.month == proxMesData.month)
+        .fold(0.0, (s, t) => s + t.value);
+
+    final compromissosProxMes = fixasPrevistas + faturaProxMes;
+    final saldoProjetado = rendaPrevista - compromissosProxMes;
+    final reservaSeguranca = rendaPrevista * 0.10;
+    final quantoPoupar = saldoProjetado < reservaSeguranca
+        ? (reservaSeguranca - saldoProjetado)
+        : 0.0;
+
+    return {
+      'rendaPrevista': rendaPrevista,
+      'compromissos': compromissosProxMes,
+      'faturaProxMes': faturaProxMes,
+      'saldoProjetado': saldoProjetado,
+      'quantoPoupar': quantoPoupar,
+    };
+  }
+
+
+  dynamic get _parcelamentosAtivos {
+    final now = DateTime.now();
+    final inicioMes = DateTime(now.year, now.month, 1);
+    final grupos = <String, List<Transaction>>{};
+
+    for (final tx in _transactions) {
+      if (tx.installmentGroupId != null && (tx.installmentTotal ?? 1) > 1) {
+        grupos.putIfAbsent(tx.installmentGroupId!, () => []).add(tx);
+      }
+    }
+
+    final ativos = [];
+    for (final entry in grupos.entries) {
+      final lista = entry.value..sort((a, b) => a.date.compareTo(b.date));
+      final futurasOuAtuais = lista
+          .where((t) =>
+              !t.date.isBefore(inicioMes) || t.status == 'pendente')
+          .toList();
+      if (futurasOuAtuais.isEmpty) continue;
+
+      final proxima = futurasOuAtuais.first;
+      final totalParcelas = proxima.installmentTotal ?? lista.length;
+      final parcelaAtual = proxima.installmentCurrent ?? 1;
+      final faltam = futurasOuAtuais.length;
+      final valorParcela = proxima.value;
+      final restanteTotal =
+          futurasOuAtuais.fold(0.0, (s, t) => s + t.value);
+
+      ativos.add({
+        'descricao': proxima.description,
+        'atual': parcelaAtual,
+        'total': totalParcelas,
+        'faltam': faltam,
+        'valorParcela': valorParcela,
+        'restanteTotal': restanteTotal,
+      });
+    }
+
+    return ativos;
+  }
+
   void _goToTab(int i) {
     setState(() => _tab = i);
     _pageCtrl.animateToPage(i,
@@ -365,17 +474,45 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final inicioMes = DateTime(now.year, now.month, 1);
     final txMes = _transactions
         .where((t) =>
-            t.date.isAfter(inicioMes.subtract(const Duration(seconds: 1))))
+            t.date.isAfter(inicioMes.subtract(const Duration(seconds: 1))) &&
+            t.date.year == now.year &&
+            t.date.month == now.month)
         .toList();
+
+    final limiteSeguro = _limiteSeguroMesAtual;
+    final previsao = _previsaoProximoMes;
+    final saldoProxMes = previsao['saldoProjetado'] ?? 0.0;
+    final quantoPoupar = previsao['quantoPoupar'] ?? 0.0;
+    final parcelamentos = _parcelamentosAtivos;
+
+    // Contadores por meio de pagamento no mês
+    final txsPix = txMes.where((t) => t.paymentMethod == 'pix').toList();
+    final txsDebito = txMes.where((t) => t.paymentMethod == 'debito').toList();
+    final txsCredito =
+        txMes.where((t) => t.paymentMethod == 'credito').toList();
+
+    final bool riscoVermelho = limiteSeguro < 0 || saldoProxMes < 0;
+    final bool atencao = !riscoVermelho && quantoPoupar > 0;
+    final Color corStatus = riscoVermelho
+        ? Colors.red
+        : atencao
+            ? Colors.orange
+            : Colors.green;
+    final String labelStatus = riscoVermelho
+        ? IdiomaService.t('risco_vermelho')
+        : atencao
+            ? IdiomaService.t('atencao_caixa')
+            : IdiomaService.t('saude_ok');
 
     return RefreshIndicator(
       onRefresh: () => _loadAll(),
       child: ListView(padding: const EdgeInsets.all(16), children: [
+        // tela inicial
         Container(
           width: double.infinity,
           padding: const EdgeInsets.all(20),
           decoration: BoxDecoration(
-            gradient: Theme.of(context).brightness == Brightness.dark
+            gradient: isDark
                 ? const LinearGradient(
                     begin: Alignment.topLeft,
                     end: Alignment.bottomRight,
@@ -388,20 +525,45 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   ),
             borderRadius: BorderRadius.circular(20),
             border: Border.all(
-              color: Theme.of(context).brightness == Brightness.dark
+              color: isDark
                   ? const Color(0xFF27272A)
                   : const Color(0xFFE2E8F0),
             ),
           ),
           child: Column(children: [
-            Text(IdiomaService.t('saldo_atual'),
-                style: const TextStyle(color: Colors.grey, fontSize: 13)),
-            const SizedBox(height: 4),
-            Text(_fmt.format(_balance),
-                style: TextStyle(
-                    fontSize: 34,
-                    fontWeight: FontWeight.bold,
-                    color: _balance >= 0 ? Colors.green : Colors.red)),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(IdiomaService.t('saldo_atual'),
+                    style: const TextStyle(color: Colors.grey, fontSize: 13)),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: corStatus.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(20),
+                    border:
+                        Border.all(color: corStatus.withValues(alpha: 0.5)),
+                  ),
+                  child: Text(
+                    labelStatus,
+                    style: TextStyle(
+                        color: corStatus,
+                        fontSize: 11,
+                        fontWeight: FontWeight.bold),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Text(_fmt.format(_balance),
+                  style: TextStyle(
+                      fontSize: 34,
+                      fontWeight: FontWeight.bold,
+                      color: _balance >= 0 ? Colors.green : Colors.red)),
+            ),
             const SizedBox(height: 16),
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -412,39 +574,260 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     _expensesTx + _fixedTotal, Colors.red),
               ],
             ),
-            if (_faturaAtualTotal > 0 || _faturaFuturaTotal > 0) ...[
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 12),
-                child: Divider(height: 1, color: kBorder),
-              ),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  _resumoItem('Fatura Atual', _faturaAtualTotal, Colors.orange),
-                  _resumoItem(
-                      'Parcelas Futuras', _faturaFuturaTotal, Colors.amber),
-                ],
-              ),
-            ],
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 12),
+              child: Divider(height: 1, color: kBorder),
+            ),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                _resumoItem(IdiomaService.t('fatura_atual'), _faturaAtualTotal,
+                    Colors.orange),
+                _resumoItem(IdiomaService.t('parcelas_futuras'),
+                    _faturaFuturaTotal, Colors.amber),
+              ],
+            ),
           ]),
         ),
+        const SizedBox(height: 14),
+
+        // margem de mês + previsão do proximo mês
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: bgCard,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: isDark
+                  ? const Color(0xFF27272A)
+                  : const Color(0xFFE2E8F0),
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(IdiomaService.t('radar_financeiro'),
+                  style: const TextStyle(
+                      fontWeight: FontWeight.bold, fontSize: 15)),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: isDark
+                            ? const Color(0xFF18181B)
+                            : const Color(0xFFF8FAFC),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(IdiomaService.t('livre_gastar_mes'),
+                              style: const TextStyle(
+                                  color: Colors.grey, fontSize: 11)),
+                          const SizedBox(height: 4),
+                          Text(
+                            _fmt.format(limiteSeguro),
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 15,
+                              color: limiteSeguro >= 0
+                                  ? Colors.green
+                                  : Colors.red,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(IdiomaService.t('descontando_fatura'),
+                              style: const TextStyle(
+                                  color: Colors.grey, fontSize: 10)),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: isDark
+                            ? const Color(0xFF18181B)
+                            : const Color(0xFFF8FAFC),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(IdiomaService.t('previsao_prox_mes'),
+                              style: const TextStyle(
+                                  color: Colors.grey, fontSize: 11)),
+                          const SizedBox(height: 4),
+                          Text(
+                            _fmt.format(saldoProxMes),
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 15,
+                              color: saldoProxMes >= 0
+                                  ? Colors.green
+                                  : Colors.red,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            '${IdiomaService.t('compromissos')}: ${_fmt.format(previsao['compromissos'] ?? 0)}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                                color: Colors.grey, fontSize: 10),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Container(
+                width: double.infinity,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                decoration: BoxDecoration(
+                  color: corStatus.withValues(alpha: 0.1),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Text(
+                  saldoProxMes < 0
+                      ? 'Alerta: suas contas fixas e parcelas do próximo mês superam sua renda prevista. Poupe pelo menos ${_fmt.format(quantoPoupar)} neste mês para não entrar no vermelho.'
+                      : quantoPoupar > 0
+                          ? 'Atenção: o próximo mês ficará apertado. Guarde ${_fmt.format(quantoPoupar)} agora para manter uma margem segura de 10%.'
+                          : 'Tudo sob controle! Sua renda prevista cobre os compromissos do próximo mês com folga de ${_fmt.format(saldoProxMes)}.',
+                  style: TextStyle(
+                      fontSize: 12,
+                      height: 1.35,
+                      color: isDark ? Colors.white : Colors.black87),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+
+        // pix/débito/crédito
+        Row(
+          children: [
+            _buildMetodoMiniCard(
+              bgCard: bgCard,
+              isDark: isDark,
+              titulo: 'Pix',
+              qtd: txsPix.length,
+              total: txsPix.fold(0.0, (s, t) => s + t.value),
+            ),
+            const SizedBox(width: 8),
+            _buildMetodoMiniCard(
+              bgCard: bgCard,
+              isDark: isDark,
+              titulo: IdiomaService.t('debito'),
+              qtd: txsDebito.length,
+              total: txsDebito.fold(0.0, (s, t) => s + t.value),
+            ),
+            const SizedBox(width: 8),
+            _buildMetodoMiniCard(
+              bgCard: bgCard,
+              isDark: isDark,
+              titulo: IdiomaService.t('credito'),
+              qtd: txsCredito.length,
+              total: txsCredito.fold(0.0, (s, t) => s + t.value),
+            ),
+          ],
+        ),
+
+        // compras parceladas
+        if (parcelamentos.isNotEmpty) ...[
+          const SizedBox(height: 14),
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: bgCard,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(
+                color: isDark
+                    ? const Color(0xFF27272A)
+                    : const Color(0xFFE2E8F0),
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(IdiomaService.t('parcelamentos_andamento'),
+                        style: const TextStyle(
+                            fontWeight: FontWeight.bold, fontSize: 14)),
+                    Text(
+                        '${parcelamentos.length} ${IdiomaService.t('ativos_sufixo')}',
+                        style:
+                            const TextStyle(color: Colors.grey, fontSize: 11)),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                ...parcelamentos.map((p) => Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  p['descricao'],
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                      fontWeight: FontWeight.w600,
+                                      fontSize: 13),
+                                ),
+                                Text(
+                                  '${IdiomaService.t('parcela_lbl')} ${p['atual']}/${p['total']} • ${IdiomaService.t('faltam_lbl')} ${p['faltam']}x (${_fmt.format(p['restanteTotal'])})',
+                                  style: const TextStyle(
+                                      color: Colors.grey, fontSize: 11),
+                                ),
+                              ],
+                            ),
+                          ),
+                          Text(
+                            '${_fmt.format(p['valorParcela'])}${IdiomaService.t('mes_sufixo')}',
+                            style: const TextStyle(
+                                color: Colors.amber,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 12.5),
+                          ),
+                        ],
+                      ),
+                    )),
+              ],
+            ),
+          ),
+        ],
         const SizedBox(height: 16),
 
         Container(
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
-              color: bgCard,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: kBlue.withValues(alpha: 0.4))),
+            color: bgCard,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: isDark
+                  ? const Color(0xFF27272A)
+                  : const Color(0xFFE2E8F0),
+            ),
+          ),
           child:
               Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Row(children: [
-              const Icon(Icons.upload_file, color: kBlue, size: 20),
-              const SizedBox(width: 8),
-              Text(IdiomaService.t('importar_extrato'),
-                  style: const TextStyle(
-                      fontWeight: FontWeight.bold, fontSize: 15)),
-            ]),
+            Text(IdiomaService.t('importar_extrato'),
+                style:
+                    const TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
             const SizedBox(height: 4),
             Text(IdiomaService.t('importar_desc'),
                 style: const TextStyle(color: Colors.grey, fontSize: 12)),
@@ -466,8 +849,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         ),
         const SizedBox(height: 16),
 
-        const Text('Atalhos de Lançamento',
-            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+        Text(IdiomaService.t('atalhos'),
+            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
         const SizedBox(height: 8),
         Wrap(
           spacing: 8,
@@ -481,51 +864,139 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         ),
         const SizedBox(height: 20),
 
-        Text(IdiomaService.t('evolucao_mensal'),
-            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text(IdiomaService.t('evolucao_mensal'),
+                style:
+                    const TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+            Row(
+              children: [
+                const Icon(Icons.square, size: 10, color: Colors.green),
+                const SizedBox(width: 4),
+                Text(IdiomaService.t('entradas'),
+                    style: const TextStyle(fontSize: 11, color: Colors.grey)),
+                const SizedBox(width: 10),
+                const Icon(Icons.square, size: 10, color: Colors.redAccent),
+                const SizedBox(width: 4),
+                Text(IdiomaService.t('saidas'),
+                    style: const TextStyle(fontSize: 11, color: Colors.grey)),
+              ],
+            ),
+          ],
+        ),
         const SizedBox(height: 8),
         if (txMes.isNotEmpty) ...[
           Builder(builder: (context) {
-            final int diasNoMes = DateTime(now.year, now.month + 1, 0).day;
-            List<FlSpot> despesasSpots = [];
-            List<FlSpot> receitasSpots = [];
-            double maxValor = 0;
 
-            for (int i = 1; i <= diasNoMes; i++) {
-              double d = txMes
-                  .where((t) => t.date.day == i && t.type == 'despesa')
+            final faixas = [
+              {'label': '1-5', 'min': 1, 'max': 5},
+              {'label': '6-10', 'min': 6, 'max': 10},
+              {'label': '11-15', 'min': 11, 'max': 15},
+              {'label': '16-20', 'min': 16, 'max': 20},
+              {'label': '21-25', 'min': 21, 'max': 25},
+              {'label': '26-31', 'min': 26, 'max': 31},
+            ];
+
+            double maxValor = 0;
+            final barGroups = <BarChartGroupData>[];
+
+            for (int idx = 0; idx < faixas.length; idx++) {
+              final minD = faixas[idx]['min'] as int;
+              final maxD = faixas[idx]['max'] as int;
+
+              final r = txMes
+                  .where((t) =>
+                      t.type == 'receita' &&
+                      t.date.day >= minD &&
+                      t.date.day <= maxD)
                   .fold(0.0, (s, t) => s + t.value);
-              double r = txMes
-                  .where((t) => t.date.day == i && t.type == 'receita')
+              final d = txMes
+                  .where((t) =>
+                      t.type == 'despesa' &&
+                      t.date.day >= minD &&
+                      t.date.day <= maxD)
                   .fold(0.0, (s, t) => s + t.value);
-              if (d > maxValor) maxValor = d;
+
               if (r > maxValor) maxValor = r;
-              despesasSpots.add(FlSpot(i.toDouble(), d));
-              receitasSpots.add(FlSpot(i.toDouble(), r));
+              if (d > maxValor) maxValor = d;
+
+              barGroups.add(
+                BarChartGroupData(
+                  x: idx,
+                  barsSpace: 4,
+                  barRods: [
+                    BarChartRodData(
+                      toY: r,
+                      color: Colors.green,
+                      width: 10,
+                      borderRadius: const BorderRadius.vertical(
+                          top: Radius.circular(4)),
+                    ),
+                    BarChartRodData(
+                      toY: d,
+                      color: Colors.redAccent,
+                      width: 10,
+                      borderRadius: const BorderRadius.vertical(
+                          top: Radius.circular(4)),
+                    ),
+                  ],
+                ),
+              );
             }
 
-            final double topoGrafico = maxValor > 0 ? maxValor * 1.2 : 100.0;
+            final double topoGrafico = maxValor > 0 ? maxValor * 1.25 : 100.0;
 
             return Container(
-              height: 250,
-              padding: const EdgeInsets.only(
-                  top: 24, bottom: 12, left: 12, right: 24),
+              height: 230,
+              padding: const EdgeInsets.fromLTRB(12, 24, 12, 12),
               decoration: BoxDecoration(
                   color: bgCard, borderRadius: BorderRadius.circular(16)),
-              child: LineChart(
-                LineChartData(
+              child: BarChart(
+                BarChartData(
                   minY: 0,
                   maxY: topoGrafico,
-                  gridData: const FlGridData(show: false),
+                  barGroups: barGroups,
+                  gridData: FlGridData(
+                    show: true,
+                    drawVerticalLine: false,
+                    getDrawingHorizontalLine: (value) => FlLine(
+                      color: Colors.grey.withValues(alpha: 0.12),
+                      strokeWidth: 1,
+                    ),
+                  ),
+                  borderData: FlBorderData(show: false),
+                  barTouchData: BarTouchData(
+                    touchTooltipData: BarTouchTooltipData(
+                      getTooltipItem: (group, groupIndex, rod, rodIndex) {
+                        final tipo = rodIndex == 0 ? 'Entradas' : 'Saídas';
+                        return BarTooltipItem(
+                          '$tipo\n${_fmt.format(rod.toY)}',
+                          const TextStyle(
+                              color: Colors.white,
+                              fontWeight: FontWeight.bold,
+                              fontSize: 12),
+                        );
+                      },
+                    ),
+                  ),
                   titlesData: FlTitlesData(
                     bottomTitles: AxisTitles(
                       sideTitles: SideTitles(
                         showTitles: true,
                         getTitlesWidget: (val, meta) {
-                          if (val.toInt() % 5 != 0) return const SizedBox();
-                          return Text('${val.toInt()}',
+                          final i = val.toInt();
+                          if (i < 0 || i >= faixas.length) {
+                            return const SizedBox();
+                          }
+                          return Padding(
+                            padding: const EdgeInsets.only(top: 6),
+                            child: Text(
+                              'Dia ${faixas[i]['label']}',
                               style: const TextStyle(
-                                  fontSize: 10, color: Colors.grey));
+                                  fontSize: 10, color: Colors.grey),
+                            ),
+                          );
                         },
                       ),
                     ),
@@ -536,28 +1007,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     rightTitles: const AxisTitles(
                         sideTitles: SideTitles(showTitles: false)),
                   ),
-                  borderData: FlBorderData(show: false),
-                  lineBarsData: [
-                    LineChartBarData(
-                      spots: receitasSpots,
-                      isCurved: true,
-                      color: Colors.green,
-                      barWidth: 3,
-                      dotData: const FlDotData(show: false),
-                      belowBarData: BarAreaData(
-                          show: true,
-                          color: Colors.green.withValues(alpha: 0.1)),
-                    ),
-                    LineChartBarData(
-                      spots: despesasSpots,
-                      isCurved: true,
-                      color: Colors.red,
-                      barWidth: 3,
-                      dotData: const FlDotData(show: false),
-                      belowBarData: BarAreaData(
-                          show: true, color: Colors.red.withValues(alpha: 0.1)),
-                    ),
-                  ],
                 ),
               ),
             );
@@ -568,22 +1017,75 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             decoration: BoxDecoration(
                 color: bgCard, borderRadius: BorderRadius.circular(16)),
             alignment: Alignment.center,
-            child: const Text('Nenhuma movimentação este mês.',
-                style: TextStyle(color: Colors.grey)),
+            child: Text(IdiomaService.t('sem_movimentacao'),
+                style: const TextStyle(color: Colors.grey)),
           ),
 
         const SizedBox(height: 24),
 
-        // Aqui em tese é onde era pra aparecer a lista dos ultimos lançamentos
-        const Text('Últimos Lançamentos',
-            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text(IdiomaService.t('ultimos_lancamentos'),
+                style:
+                    const TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+            if (_modoSelecao)
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextButton(
+                    onPressed: () {
+                      final visiveis = _transactions.take(10).map((t) => t.id);
+                      setState(() {
+                        if (_selecionadosIds.length == visiveis.length) {
+                          _selecionadosIds.clear();
+                        } else {
+                          _selecionadosIds.addAll(visiveis);
+                        }
+                      });
+                    },
+                    child: Text(IdiomaService.t('todos'),
+                        style: const TextStyle(fontSize: 12)),
+                  ),
+                  if (_selecionadosIds.isNotEmpty)
+                    TextButton.icon(
+                      onPressed: () {
+                        final qtd = _selecionadosIds.length;
+                        setState(() {
+                          _transactions.removeWhere(
+                              (t) => _selecionadosIds.contains(t.id));
+                          _selecionadosIds.clear();
+                          _modoSelecao = false;
+                        });
+                        Storage.saveTransactions(_transactions);
+                        _showSnack('$qtd lançamento(s) excluído(s).');
+                      },
+                      icon:
+                          const Icon(Icons.delete, size: 16, color: Colors.red),
+                      label: Text(
+                          '${IdiomaService.t('apagar')} (${_selecionadosIds.length})',
+                          style:
+                              const TextStyle(color: Colors.red, fontSize: 12)),
+                    ),
+                  IconButton(
+                    tooltip: IdiomaService.t('cancelar_selecao'),
+                    icon: const Icon(Icons.close, size: 18),
+                    onPressed: () => setState(() {
+                      _modoSelecao = false;
+                      _selecionadosIds.clear();
+                    }),
+                  ),
+                ],
+              ),
+          ],
+        ),
         const SizedBox(height: 8),
         if (_transactions.isEmpty)
           Container(
             padding: const EdgeInsets.all(20),
             alignment: Alignment.center,
-            child: const Text('Nenhum histórico encontrado.',
-                style: TextStyle(color: Colors.grey)),
+            child: Text(IdiomaService.t('sem_historico'),
+                style: const TextStyle(color: Colors.grey)),
           )
         else
           ListView.builder(
@@ -593,79 +1095,182 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             itemBuilder: (context, i) {
               final tx = _transactions[i];
               final isDespesa = tx.type == 'despesa';
+              final selecionado = _selecionadosIds.contains(tx.id);
 
               return Card(
-                color: bgCard,
+                color: selecionado
+                    ? kBlue.withValues(alpha: 0.14)
+                    : bgCard,
                 margin: const EdgeInsets.only(bottom: 8),
                 shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12)),
-                child: ListTile(
-                  contentPadding:
-                      const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-                  leading: CircleAvatar(
-                    backgroundColor: isDespesa
-                        ? Colors.red.withValues(alpha: 0.1)
-                        : Colors.green.withValues(alpha: 0.1),
-                    child: Icon(
-                        isDespesa ? Icons.arrow_downward : Icons.arrow_upward,
-                        color: isDespesa ? Colors.red : Colors.green,
-                        size: 20),
-                  ),
-                  title: Text(
-                    tx.description,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                        fontWeight: FontWeight.bold, fontSize: 14),
-                  ),
-                  subtitle: Text(
-                    '${DateFormat('dd/MM/yyyy').format(tx.date)} • ${tx.category} • ${tx.paymentMethod.toUpperCase()}'
-                    '${tx.installmentTotal != null && tx.installmentTotal! > 1 ? ' (${tx.installmentCurrent}/${tx.installmentTotal})' : ''}'
-                    '${tx.status == 'pendente' ? ' • Pendente' : ''}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 12,
-                      color:
-                          tx.status == 'pendente' ? Colors.amber : Colors.grey,
-                    ),
-                  ),
-                  trailing: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        (isDespesa ? '- ' : '+ ') + _fmt.format(tx.value),
-                        style: TextStyle(
-                            color: isDespesa ? Colors.red : Colors.green,
-                            fontWeight: FontWeight.bold,
-                            fontSize: 14),
-                      ),
-                      const SizedBox(width: 4),
-                      if (tx.status == 'pendente')
-                        IconButton(
-                          tooltip: 'Marcar como pago',
-                          icon: const Icon(Icons.check_circle_outline,
-                              size: 18, color: Colors.green),
-                          onPressed: () {
-                            setState(() => tx.status = 'pago');
-                            Storage.saveTransactions(_transactions);
-                            _showSnack('Lançamento marcado como pago!');
-                          },
+                  borderRadius: BorderRadius.circular(12),
+                  side: selecionado
+                      ? const BorderSide(color: kBlue, width: 1.2)
+                      : BorderSide.none,
+                ),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(12),
+                  onLongPress: () {
+                    setState(() {
+                      _modoSelecao = true;
+                      _selecionadosIds.add(tx.id);
+                    });
+                  },
+                  onTap: _modoSelecao
+                      ? () {
+                          setState(() {
+                            if (selecionado) {
+                              _selecionadosIds.remove(tx.id);
+                              if (_selecionadosIds.isEmpty) {
+                                _modoSelecao = false;
+                              }
+                            } else {
+                              _selecionadosIds.add(tx.id);
+                            }
+                          });
+                        }
+                      : null,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 10, 4, 10),
+                    child: Row(
+                      children: [
+                        if (_modoSelecao)
+                          Checkbox(
+                            value: selecionado,
+                            activeColor: kBlue,
+                            onChanged: (v) {
+                              setState(() {
+                                if (v == true) {
+                                  _selecionadosIds.add(tx.id);
+                                } else {
+                                  _selecionadosIds.remove(tx.id);
+                                  if (_selecionadosIds.isEmpty) {
+                                    _modoSelecao = false;
+                                  }
+                                }
+                              });
+                            },
+                          )
+                        else
+                          CircleAvatar(
+                            radius: 18,
+                            backgroundColor: isDespesa
+                                ? Colors.red.withValues(alpha: 0.1)
+                                : Colors.green.withValues(alpha: 0.1),
+                            child: Icon(
+                                isDespesa
+                                    ? Icons.arrow_downward
+                                    : Icons.arrow_upward,
+                                color: isDespesa ? Colors.red : Colors.green,
+                                size: 18),
+                          ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                tx.description,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                    fontWeight: FontWeight.bold, fontSize: 14),
+                              ),
+                              const SizedBox(height: 3),
+                              Text(
+                                '${DateFormat('dd/MM').format(tx.date)} • ${tx.category} • ${tx.paymentMethod.toUpperCase()}'
+                                '${tx.installmentTotal != null && tx.installmentTotal! > 1 ? ' (${tx.installmentCurrent}/${tx.installmentTotal})' : ''}'
+                                '${tx.status == 'pendente' ? ' • Pendente' : ''}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  color: tx.status == 'pendente'
+                                      ? Colors.amber
+                                      : Colors.grey,
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
-                      IconButton(
-                        icon: const Icon(Icons.edit, size: 18),
-                        onPressed: () => _showTxForm(editing: tx),
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.delete,
-                            size: 18, color: Colors.red),
-                        onPressed: () {
-                          setState(() =>
-                              _transactions.removeWhere((t) => t.id == tx.id));
-                          Storage.saveTransactions(_transactions);
-                        },
-                      ),
-                    ],
+                        const SizedBox(width: 8),
+                        Text(
+                          (isDespesa ? '- ' : '+ ') + _fmt.format(tx.value),
+                          style: TextStyle(
+                              color: isDespesa ? Colors.red : Colors.green,
+                              fontWeight: FontWeight.bold,
+                              fontSize: 13.5),
+                        ),
+                        if (!_modoSelecao)
+                          PopupMenuButton<String>(
+                            icon: const Icon(Icons.more_vert, size: 20),
+                            onSelected: (acao) {
+                              if (acao == 'pagar') {
+                                setState(() => tx.status = 'pago');
+                                Storage.saveTransactions(_transactions);
+                                _showSnack('Lançamento marcado como pago!');
+                              } else if (acao == 'editar') {
+                                _showTxForm(editing: tx);
+                              } else if (acao == 'selecionar') {
+                                setState(() {
+                                  _modoSelecao = true;
+                                  _selecionadosIds.add(tx.id);
+                                });
+                              } else if (acao == 'excluir') {
+                                setState(() => _transactions
+                                    .removeWhere((t) => t.id == tx.id));
+                                Storage.saveTransactions(_transactions);
+                              }
+                            },
+                            itemBuilder: (context) => [
+                              if (tx.status == 'pendente')
+                                const PopupMenuItem(
+                                  value: 'pagar',
+                                  child: Row(
+                                    children: [
+                                      Icon(Icons.check_circle_outline,
+                                          size: 18, color: Colors.green),
+                                      SizedBox(width: 8),
+                                      Text('Marcar como pago'),
+                                    ],
+                                  ),
+                                ),
+                              const PopupMenuItem(
+                                value: 'editar',
+                                child: Row(
+                                  children: [
+                                    Icon(Icons.edit, size: 18),
+                                    SizedBox(width: 8),
+                                    Text('Editar'),
+                                  ],
+                                ),
+                              ),
+                              const PopupMenuItem(
+                                value: 'selecionar',
+                                child: Row(
+                                  children: [
+                                    Icon(Icons.checklist, size: 18),
+                                    SizedBox(width: 8),
+                                    Text('Selecionar'),
+                                  ],
+                                ),
+                              ),
+                              const PopupMenuItem(
+                                value: 'excluir',
+                                child: Row(
+                                  children: [
+                                    Icon(Icons.delete,
+                                        size: 18, color: Colors.red),
+                                    SizedBox(width: 8),
+                                    Text('Excluir',
+                                        style: TextStyle(color: Colors.red)),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                      ],
+                    ),
                   ),
                 ),
               );
@@ -700,8 +1305,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          const Text('Orçamento por Categoria (Mês)',
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+          Text(IdiomaService.t('orcamento_categoria'),
+              style:
+                  const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
           IconButton(
               icon: const Icon(Icons.add_chart, color: kBlue),
               onPressed: () => _showOrcamentoForm()),
@@ -709,12 +1315,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ),
       const SizedBox(height: 4),
       if (_budgets.isEmpty)
-        const Text('Nenhum teto de gastos definido para categorias.',
-            style: TextStyle(color: Colors.grey, fontSize: 12))
+        Text(IdiomaService.t('sem_orcamento'),
+            style: const TextStyle(color: Colors.grey, fontSize: 12))
       else
         ..._budgets.map((orc) {
-          final gastoAtual = gastosPorCategoria[orc.category] ?? 0.0;
-          final progresso =
+          final catLower = orc.category.toLowerCase();
+          final double gastoAtual = gastosPorCategoria[orc.category] ??
+              despesasMes
+                  .where((tx) =>
+                      tx.category.toLowerCase() == catLower ||
+                      tx.description.toLowerCase().contains(catLower))
+                  .fold<double>(0.0, (s, tx) => s + tx.value);
+          final double progresso =
               orc.monthlyLimit > 0 ? (gastoAtual / orc.monthlyLimit) : 0.0;
           final corBarra = progresso >= 1.0
               ? Colors.red
@@ -795,12 +1407,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         }),
       const SizedBox(height: 20),
 
-      const Text('Gastos por Categoria (Mês Atual)',
-          style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+      Text(IdiomaService.t('gastos_categoria'),
+          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
       const SizedBox(height: 8),
       if (categoriasOrdenadas.isEmpty)
-        const Text('Nenhuma despesa registrada neste mês.',
-            style: TextStyle(color: Colors.grey, fontSize: 12))
+        Text(IdiomaService.t('sem_despesa_mes'),
+            style: const TextStyle(color: Colors.grey, fontSize: 12))
       else
         Container(
           height: 220,
@@ -906,8 +1518,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          const Text('Fontes de Renda',
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+          Text(IdiomaService.t('fontes_renda'),
+              style:
+                  const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
           IconButton(
               icon: const Icon(Icons.add_circle, color: kBlue),
               onPressed: () => _showProventoForm()),
@@ -915,8 +1528,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ),
       const SizedBox(height: 4),
       if (_incomesList.isEmpty)
-        const Text('Nenhuma fonte de renda cadastrada.',
-            style: TextStyle(color: Colors.grey, fontSize: 12))
+        Text(IdiomaService.t('sem_renda'),
+            style: const TextStyle(color: Colors.grey, fontSize: 12))
       else
         ..._incomesList.map((inc) => Card(
               color: bgCard,
@@ -943,8 +1556,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          const Text('Cartões de Crédito',
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+          Text(IdiomaService.t('cartoes_credito'),
+              style:
+                  const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
           IconButton(
               icon: const Icon(Icons.add_card, color: Colors.purpleAccent),
               onPressed: () => _showCartaoForm()),
@@ -952,8 +1566,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ),
       const SizedBox(height: 4),
       if (_cards.isEmpty)
-        const Text('Nenhum cartão de crédito cadastrado.',
-            style: TextStyle(color: Colors.grey, fontSize: 12))
+        Text(IdiomaService.t('sem_cartao'),
+            style: const TextStyle(color: Colors.grey, fontSize: 12))
       else
         ..._cards.map((card) {
           final now = DateTime.now();
@@ -999,8 +1613,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          const Text('Contas Fixas',
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+          Text(IdiomaService.t('contas_fixas'),
+              style:
+                  const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
           IconButton(
               icon: const Icon(Icons.add_circle, color: Colors.orange),
               onPressed: () => _showFixoForm()),
@@ -1008,8 +1623,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ),
       const SizedBox(height: 4),
       if (_fixed.isEmpty)
-        const Text('Nenhuma conta fixa cadastrada.',
-            style: TextStyle(color: Colors.grey, fontSize: 12))
+        Text(IdiomaService.t('sem_conta_fixa'),
+            style: const TextStyle(color: Colors.grey, fontSize: 12))
       else
         ..._fixed.map((fix) => Card(
               color: bgCard,
@@ -1037,8 +1652,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          const Text('Investimentos',
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+          Text(IdiomaService.t('investimentos'),
+              style:
+                  const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
           IconButton(
               icon: const Icon(Icons.add_circle, color: Colors.green),
               onPressed: () => _showInvestimentoForm()),
@@ -1046,8 +1662,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ),
       const SizedBox(height: 4),
       if (_investments.isEmpty)
-        const Text('Nenhum investimento cadastrado.',
-            style: TextStyle(color: Colors.grey, fontSize: 12))
+        Text(IdiomaService.t('sem_investimento'),
+            style: const TextStyle(color: Colors.grey, fontSize: 12))
       else ...[
         ..._investments.map((inv) => Card(
               color: bgCard,
@@ -1172,18 +1788,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         decoration: BoxDecoration(
             color: bgCard, borderRadius: BorderRadius.circular(16)),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Text('Gerar relatório em PDF',
-              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+          Text(IdiomaService.t('gerar_pdf'),
+              style:
+                  const TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
           const SizedBox(height: 4),
-          const Text('Exporte gráficos e o histórico completo do mês.',
-              style: TextStyle(color: Colors.grey, fontSize: 12)),
+          Text(IdiomaService.t('gerar_pdf_desc'),
+              style: const TextStyle(color: Colors.grey, fontSize: 12)),
           const SizedBox(height: 12),
           SizedBox(
             width: double.infinity,
             child: ElevatedButton.icon(
               onPressed: () => _exportarRelatorio(_transactions),
               icon: const Icon(Icons.picture_as_pdf, size: 18),
-              label: const Text('Baixar Relatório'),
+              label: Text(IdiomaService.t('baixar_relatorio')),
               style: ElevatedButton.styleFrom(
                   backgroundColor: Colors.black, foregroundColor: Colors.white),
             ),
@@ -1203,8 +1820,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         final user = snapshot.data;
 
         return ListView(padding: const EdgeInsets.all(16), children: [
-          const Text('Aparência',
-              style: TextStyle(
+          Text(IdiomaService.t('aparencia'),
+              style: const TextStyle(
                   color: Colors.grey,
                   fontSize: 12,
                   fontWeight: FontWeight.bold)),
@@ -1222,7 +1839,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           Card(
             color: bgCard,
             child: ListTile(
-              leading: const Icon(Icons.language, color: kBlue),
               title: Text(IdiomaService.t('idioma')),
               subtitle: Text(IdiomaService.t('idioma_desc')),
               trailing: DropdownButton<String>(
@@ -1251,10 +1867,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           Card(
             color: bgCard,
             child: ListTile(
-              leading: const Icon(Icons.history, color: kBlue),
-              title: const Text('Histórico Completo'),
-              subtitle:
-                  const Text('Ver, editar ou apagar todos os lançamentos'),
+              title: Text(IdiomaService.t('historico_completo')),
+              subtitle: Text(IdiomaService.t('historico_desc')),
               trailing: const Icon(Icons.arrow_forward_ios, size: 16),
               onTap: () => _showHistoricoCompleto(bgCard),
             ),
@@ -1263,17 +1877,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           Card(
             color: bgCard,
             child: SwitchListTile(
-              secondary: Icon(
-                _leitorAtivo
-                    ? Icons.auto_awesome
-                    : Icons.notifications_off_outlined,
-                color: _leitorAtivo ? Colors.green : Colors.grey,
-              ),
-              title: const Text('Lançamento automático via notificações'),
+              title: Text(IdiomaService.t('leitor_auto')),
               subtitle: Text(
                 _leitorAtivo
-                    ? 'Ativo: lendo alertas bancários automaticamente'
-                    : 'Toque para permitir leitura de alertas bancários',
+                    ? IdiomaService.t('leitor_ativo_desc')
+                    : IdiomaService.t('leitor_inativo_desc'),
               ),
               value: _leitorAtivo,
               activeThumbColor: kBlue,
@@ -1288,8 +1896,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             ),
           ),
           const SizedBox(height: 24),
-          const Text('Conta Google',
-              style: TextStyle(
+          Text(IdiomaService.t('conta_google'),
+              style: const TextStyle(
                   color: Colors.grey,
                   fontSize: 12,
                   fontWeight: FontWeight.bold)),
@@ -1344,9 +1952,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       painter: _GoogleLogoPainter(),
                     ),
                     const SizedBox(width: 12),
-                    const Text(
-                      'Continuar com o Google',
-                      style: TextStyle(
+                    Text(
+                      IdiomaService.t('continuar_google'),
+                      style: const TextStyle(
                         fontSize: 15,
                         fontWeight: FontWeight.w600,
                         letterSpacing: 0.2,
@@ -1357,8 +1965,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               ),
             ),
           const SizedBox(height: 24),
-          const Text('Sobre e Legal',
-              style: TextStyle(
+          Text(IdiomaService.t('sobre_legal'),
+              style: const TextStyle(
                   color: Colors.grey,
                   fontSize: 12,
                   fontWeight: FontWeight.bold)),
@@ -1370,10 +1978,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 ListTile(
                   leading: const Icon(Icons.privacy_tip_outlined,
                       color: Colors.grey),
-                  title: const Text('Política de Privacidade'),
+                  title: Text(IdiomaService.t('privacidade')),
                   trailing: const Icon(Icons.arrow_forward_ios, size: 16),
                   onTap: () => _showDocumentoLegal(
-                    titulo: 'Política de Privacidade',
+                    titulo: IdiomaService.t('privacidade'),
                     conteudo: _textoPoliticaPrivacidade,
                   ),
                 ),
@@ -1381,20 +1989,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 ListTile(
                   leading: const Icon(Icons.description_outlined,
                       color: Colors.grey),
-                  title: const Text('Termos de Uso'),
+                  title: Text(IdiomaService.t('termos')),
                   trailing: const Icon(Icons.arrow_forward_ios, size: 16),
                   onTap: () => _showDocumentoLegal(
-                    titulo: 'Termos de Uso',
+                    titulo: IdiomaService.t('termos'),
                     conteudo: _textoTermosUso,
                   ),
                 ),
                 const Divider(height: 1),
-                const ListTile(
-                  leading: Icon(Icons.info_outline, color: Colors.grey),
-                  title: Text('Versão do Aplicativo'),
+                ListTile(
+                  leading: const Icon(Icons.info_outline, color: Colors.grey),
+                  title: Text(IdiomaService.t('versao')),
                   trailing: Text(
-                    'v1.1.1',
-                    style: TextStyle(
+                    _versaoApp.isEmpty ? '...' : _versaoApp,
+                    style: const TextStyle(
                       color: Colors.grey,
                       fontWeight: FontWeight.w600,
                     ),
@@ -2151,6 +2759,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _carregarVersaoYaml() async {
+    try {
+      final yaml = await rootBundle.loadString('pubspec.yaml');
+      final match = RegExp(r'^version:\s*([^\s+#]+)', multiLine: true)
+          .firstMatch(yaml);
+      if (match != null && mounted) {
+        setState(() => _versaoApp = 'v${match.group(1)}');
+      }
+    } catch (_) {}
+  }
+
   Widget _resumoItem(String label, double value, Color color) =>
       Column(children: [
         Text(label, style: const TextStyle(color: Colors.grey, fontSize: 12)),
@@ -2159,8 +2778,71 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 color: color, fontWeight: FontWeight.bold, fontSize: 15)),
       ]);
 
+  Widget _buildMetodoMiniCard({
+    required Color bgCard,
+    required bool isDark,
+    required String titulo,
+    required int qtd,
+    required double total,
+  }) {
+    return Expanded(
+      child: Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: bgCard,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color:
+                isDark ? const Color(0xFF27272A) : const Color(0xFFE2E8F0),
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(titulo,
+                    style: const TextStyle(color: Colors.grey, fontSize: 11)),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: Colors.grey.withValues(alpha: 0.15),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    '${qtd}x',
+                    style: const TextStyle(
+                        color: Colors.grey,
+                        fontSize: 10,
+                        fontWeight: FontWeight.bold),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text(
+              _fmt.format(total),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style:
+                  const TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   void _showOrcamentoForm({CategoryBudget? editing}) {
-    String selectedCat = editing?.category ?? kCategories.first;
+    final bool ehPersonalizada =
+        editing != null && !kCategories.contains(editing.category);
+    String selectedCat = editing == null
+        ? kCategories.first
+        : (ehPersonalizada ? 'Outros' : editing.category);
+    final customCatCtrl =
+        TextEditingController(text: ehPersonalizada ? editing.category : '');
     final limitCtrl = TextEditingController(
         text: editing != null ? editing.monthlyLimit.toStringAsFixed(2) : '');
 
@@ -2171,15 +2853,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           title: Text(editing == null ? 'Novo Orçamento' : 'Editar Orçamento'),
           content: Column(mainAxisSize: MainAxisSize.min, children: [
             DropdownButtonFormField<String>(
-              initialValue: kCategories.contains(selectedCat)
-                  ? selectedCat
-                  : kCategories.first,
+              initialValue: selectedCat,
               items: kCategories
                   .map((c) => DropdownMenuItem(value: c, child: Text(c)))
                   .toList(),
               onChanged: (v) => setStateModal(() => selectedCat = v!),
               decoration: const InputDecoration(labelText: 'Categoria'),
             ),
+            if (selectedCat == 'Outros') ...[
+              const SizedBox(height: 8),
+              TextField(
+                controller: customCatCtrl,
+                decoration: const InputDecoration(
+                    labelText: 'Nome do teto (Ex: Mercado, Combustível)'),
+              ),
+            ],
             const SizedBox(height: 8),
             TextField(
               controller: limitCtrl,
@@ -2198,21 +2886,28 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     double.tryParse(limitCtrl.text.replaceAll(',', '.')) ?? 0;
                 if (lim <= 0) return;
 
+                final categoriaFinal = selectedCat == 'Outros' &&
+                        customCatCtrl.text.trim().isNotEmpty
+                    ? customCatCtrl.text.trim()
+                    : selectedCat;
+
                 if (editing == null) {
                   final existente = _budgets.cast<CategoryBudget?>().firstWhere(
-                      (b) => b?.category == selectedCat,
+                      (b) =>
+                          b?.category.toLowerCase() ==
+                          categoriaFinal.toLowerCase(),
                       orElse: () => null);
                   if (existente != null) {
                     existente.monthlyLimit = lim;
                   } else {
                     _budgets.add(CategoryBudget(
                       id: DateTime.now().millisecondsSinceEpoch.toString(),
-                      category: selectedCat,
+                      category: categoriaFinal,
                       monthlyLimit: lim,
                     ));
                   }
                 } else {
-                  editing.category = selectedCat;
+                  editing.category = categoriaFinal;
                   editing.monthlyLimit = lim;
                 }
                 Storage.saveBudgets(_budgets);
