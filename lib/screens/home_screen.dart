@@ -582,9 +582,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 _resumoItem(IdiomaService.t('fatura_atual'), _faturaAtualTotal,
-                    Colors.orange),
+                    isDark ? Colors.white : Colors.black87),
                 _resumoItem(IdiomaService.t('parcelas_futuras'),
-                    _faturaFuturaTotal, Colors.amber),
+                    _faturaFuturaTotal, isDark ? Colors.white : Colors.black87),
               ],
             ),
           ]),
@@ -1560,7 +1560,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               style:
                   const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
           IconButton(
-              icon: const Icon(Icons.add_card, color: Colors.purpleAccent),
+              icon: const Icon(Icons.add_card, color: kBlue),
               onPressed: () => _showCartaoForm()),
         ],
       ),
@@ -1585,8 +1585,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           return Card(
             color: bgCard,
             child: ListTile(
-              leading:
-                  const Icon(Icons.credit_card, color: Colors.purpleAccent),
+              leading: const Icon(Icons.credit_card),
               title: Text(card.name),
               subtitle: Text(
                 'Fecha dia ${card.closingDay} • Vence dia ${card.dueDay}\n'
@@ -1617,7 +1616,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               style:
                   const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
           IconButton(
-              icon: const Icon(Icons.add_circle, color: Colors.orange),
+              icon: const Icon(Icons.add_circle, color: kBlue),
               onPressed: () => _showFixoForm()),
         ],
       ),
@@ -1629,7 +1628,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         ..._fixed.map((fix) => Card(
               color: bgCard,
               child: ListTile(
-                leading: const Icon(Icons.receipt_long, color: Colors.orange),
+                leading: const Icon(Icons.receipt_long),
                 title: Text(fix.name),
                 subtitle:
                     Text('Vence dia ${fix.dueDay} • ${_fmt.format(fix.value)}'),
@@ -1656,7 +1655,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               style:
                   const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
           IconButton(
-              icon: const Icon(Icons.add_circle, color: Colors.green),
+              icon: const Icon(Icons.add_circle, color: kBlue),
               onPressed: () => _showInvestimentoForm()),
         ],
       ),
@@ -2927,6 +2926,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     String filtroTipo = 'todos';
     String filtroCategoria = 'Todas';
     String filtroMesAno = 'Todos';
+    bool modoSelecaoModal = false;
+    final selecionadosModal = <String>{};
 
     final mesesDisponiveis = <String>{'Todos'};
     for (final tx in _transactions) {
@@ -2974,9 +2975,69 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         color: Colors.grey,
                         borderRadius: BorderRadius.circular(10))),
                 const SizedBox(height: 12),
-                const Text('Todos os Lançamentos',
-                    style:
-                        TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Text('Todos os Lançamentos',
+                          style: TextStyle(
+                              fontSize: 18, fontWeight: FontWeight.bold)),
+                      if (modoSelecaoModal)
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            TextButton(
+                              onPressed: () {
+                                setStateModal(() {
+                                  if (selecionadosModal.length ==
+                                      filtradas.length) {
+                                    selecionadosModal.clear();
+                                  } else {
+                                    selecionadosModal
+                                        .addAll(filtradas.map((t) => t.id));
+                                  }
+                                });
+                              },
+                              child: Text(IdiomaService.t('todos'),
+                                  style: const TextStyle(fontSize: 12)),
+                            ),
+                            if (selecionadosModal.isNotEmpty)
+                              TextButton.icon(
+                                onPressed: () {
+                                  final qtd = selecionadosModal.length;
+                                  setState(() {
+                                    _transactions.removeWhere((t) =>
+                                        selecionadosModal.contains(t.id));
+                                  });
+                                  setStateModal(() {
+                                    selecionadosModal.clear();
+                                    modoSelecaoModal = false;
+                                  });
+                                  Storage.saveTransactions(_transactions);
+                                  _showSnack(
+                                      '$qtd lançamento(s) excluído(s).');
+                                },
+                                icon: const Icon(Icons.delete,
+                                    size: 16, color: Colors.red),
+                                label: Text(
+                                    '${IdiomaService.t('apagar')} (${selecionadosModal.length})',
+                                    style: const TextStyle(
+                                        color: Colors.red, fontSize: 12)),
+                              ),
+                            IconButton(
+                              tooltip: IdiomaService.t('cancelar_selecao'),
+                              icon: const Icon(Icons.close, size: 18),
+                              onPressed: () => setStateModal(() {
+                                modoSelecaoModal = false;
+                                selecionadosModal.clear();
+                              }),
+                            ),
+                          ],
+                        ),
+                    ],
+                  ),
+                ),
                 const SizedBox(height: 12),
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -3069,75 +3130,181 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           itemBuilder: (context, i) {
                             final tx = filtradas[i];
                             final isDespesa = tx.type == 'despesa';
+                            final selecionado =
+                                selecionadosModal.contains(tx.id);
 
                             return Card(
-                              color: bgCard,
+                              color: selecionado
+                                  ? kBlue.withValues(alpha: 0.14)
+                                  : bgCard,
                               margin: const EdgeInsets.symmetric(
                                   horizontal: 16, vertical: 4),
                               shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(12)),
-                              child: ListTile(
-                                contentPadding: const EdgeInsets.symmetric(
-                                    horizontal: 16, vertical: 4),
-                                leading: CircleAvatar(
-                                  backgroundColor: isDespesa
-                                      ? Colors.red.withValues(alpha: 0.1)
-                                      : Colors.green.withValues(alpha: 0.1),
-                                  child: Icon(
-                                      isDespesa
-                                          ? Icons.arrow_downward
-                                          : Icons.arrow_upward,
-                                      color:
-                                          isDespesa ? Colors.red : Colors.green,
-                                      size: 20),
-                                ),
-                                title: Text(
-                                  tx.description,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                      fontWeight: FontWeight.bold,
-                                      fontSize: 14),
-                                ),
-                                subtitle: Text(
-                                  '${DateFormat('dd/MM/yyyy').format(tx.date)} • ${tx.category}',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                      fontSize: 12, color: Colors.grey),
-                                ),
-                                trailing: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Text(
-                                      (isDespesa ? '- ' : '+ ') +
-                                          _fmt.format(tx.value),
-                                      style: TextStyle(
-                                          color: isDespesa
+                                borderRadius: BorderRadius.circular(12),
+                                side: selecionado
+                                    ? const BorderSide(color: kBlue, width: 1.2)
+                                    : BorderSide.none,
+                              ),
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(12),
+                                onLongPress: () {
+                                  setStateModal(() {
+                                    modoSelecaoModal = true;
+                                    selecionadosModal.add(tx.id);
+                                  });
+                                },
+                                onTap: modoSelecaoModal
+                                    ? () {
+                                        setStateModal(() {
+                                          if (selecionado) {
+                                            selecionadosModal.remove(tx.id);
+                                            if (selecionadosModal.isEmpty) {
+                                              modoSelecaoModal = false;
+                                            }
+                                          } else {
+                                            selecionadosModal.add(tx.id);
+                                          }
+                                        });
+                                      }
+                                    : null,
+                                child: Padding(
+                                  padding:
+                                      const EdgeInsets.fromLTRB(12, 10, 4, 10),
+                                  child: Row(
+                                    children: [
+                                      if (modoSelecaoModal)
+                                        Checkbox(
+                                          value: selecionado,
+                                          activeColor: kBlue,
+                                          onChanged: (v) {
+                                            setStateModal(() {
+                                              if (v == true) {
+                                                selecionadosModal.add(tx.id);
+                                              } else {
+                                                selecionadosModal.remove(tx.id);
+                                                if (selecionadosModal.isEmpty) {
+                                                  modoSelecaoModal = false;
+                                                }
+                                              }
+                                            });
+                                          },
+                                        )
+                                      else
+                                        CircleAvatar(
+                                          radius: 18,
+                                          backgroundColor: isDespesa
                                               ? Colors.red
-                                              : Colors.green,
-                                          fontWeight: FontWeight.bold,
-                                          fontSize: 14),
-                                    ),
-                                    const SizedBox(width: 4),
-                                    IconButton(
-                                      icon: const Icon(Icons.edit, size: 18),
-                                      onPressed: () {
-                                        Navigator.pop(ctx);
-                                        _showTxForm(editing: tx);
-                                      },
-                                    ),
-                                    IconButton(
-                                      icon: const Icon(Icons.delete,
-                                          size: 18, color: Colors.red),
-                                      onPressed: () {
-                                        setState(() => _transactions
-                                            .removeWhere((t) => t.id == tx.id));
-                                        setStateModal(() {});
-                                        Storage.saveTransactions(_transactions);
-                                      },
-                                    ),
-                                  ],
+                                                  .withValues(alpha: 0.1)
+                                              : Colors.green
+                                                  .withValues(alpha: 0.1),
+                                          child: Icon(
+                                              isDespesa
+                                                  ? Icons.arrow_downward
+                                                  : Icons.arrow_upward,
+                                              color: isDespesa
+                                                  ? Colors.red
+                                                  : Colors.green,
+                                              size: 18),
+                                        ),
+                                      const SizedBox(width: 12),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              tx.description,
+                                              maxLines: 2,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: const TextStyle(
+                                                  fontWeight: FontWeight.bold,
+                                                  fontSize: 14),
+                                            ),
+                                            const SizedBox(height: 3),
+                                            Text(
+                                              '${DateFormat('dd/MM/yyyy').format(tx.date)} • ${tx.category}',
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: const TextStyle(
+                                                  fontSize: 11.5,
+                                                  color: Colors.grey),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Text(
+                                        (isDespesa ? '- ' : '+ ') +
+                                            _fmt.format(tx.value),
+                                        style: TextStyle(
+                                            color: isDespesa
+                                                ? Colors.red
+                                                : Colors.green,
+                                            fontWeight: FontWeight.bold,
+                                            fontSize: 13.5),
+                                      ),
+                                      if (!modoSelecaoModal)
+                                        PopupMenuButton<String>(
+                                          icon: const Icon(Icons.more_vert,
+                                              size: 20),
+                                          onSelected: (acao) {
+                                            if (acao == 'editar') {
+                                              Navigator.pop(ctx);
+                                              _showTxForm(editing: tx);
+                                            } else if (acao == 'selecionar') {
+                                              setStateModal(() {
+                                                modoSelecaoModal = true;
+                                                selecionadosModal.add(tx.id);
+                                              });
+                                            } else if (acao == 'excluir') {
+                                              setState(() => _transactions
+                                                  .removeWhere(
+                                                      (t) => t.id == tx.id));
+                                              setStateModal(() {});
+                                              Storage.saveTransactions(
+                                                  _transactions);
+                                            }
+                                          },
+                                          itemBuilder: (context) => const [
+                                            PopupMenuItem(
+                                              value: 'editar',
+                                              child: Row(
+                                                children: [
+                                                  Icon(Icons.edit, size: 18),
+                                                  SizedBox(width: 8),
+                                                  Text('Editar'),
+                                                ],
+                                              ),
+                                            ),
+                                            PopupMenuItem(
+                                              value: 'selecionar',
+                                              child: Row(
+                                                children: [
+                                                  Icon(Icons.checklist,
+                                                      size: 18),
+                                                  SizedBox(width: 8),
+                                                  Text('Selecionar'),
+                                                ],
+                                              ),
+                                            ),
+                                            PopupMenuItem(
+                                              value: 'excluir',
+                                              child: Row(
+                                                children: [
+                                                  Icon(Icons.delete,
+                                                      size: 18,
+                                                      color: Colors.red),
+                                                  SizedBox(width: 8),
+                                                  Text('Excluir',
+                                                      style: TextStyle(
+                                                          color: Colors.red)),
+                                                ],
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                    ],
+                                  ),
                                 ),
                               ),
                             );
